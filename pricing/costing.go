@@ -589,15 +589,29 @@ func EnsureShoppingList(ctx context.Context, store db.Store, planID int64, house
 
 	deducted := deductHave(ctx, store, household.ID, planID, items, nil)
 
+	written, totalCents := writeEstimateLines(ctx, store, planID, items, deducted)
+
+	if written > 0 {
+		summary := BuildConfidenceSummary(map[string]int{ConfidenceEstimate: written}, written)
+		if err := store.UpdatePlanTotal(ctx, planID, totalCents, summary); err != nil {
+			log.Printf("costing: fallback plan total: %v", err)
+		}
+	}
+	return written, nil
+}
+
+// writeEstimateLines writes one unpriced line per aggregated ingredient: no
+// pack maths is possible without a resolved package, so each buys exactly the
+// recipe quantity and carries the plan LLM's guess (if any) as its total.
+// items and deductions are index-aligned. Returns the lines written and the
+// total of the ones the pantry doesn't cover.
+func writeEstimateLines(ctx context.Context, store db.Store, planID int64, items []AggItem, deductions map[int]PantryDeduction) (int, int64) {
 	var written int
 	var totalCents int64
 	for idx, item := range items {
 		refsJSON, _ := json.Marshal(item.IngredientIDs)
-		// No pack maths is possible without a resolved package, so the line
-		// buys exactly the recipe quantity and carries the LLM's guess (if any)
-		// as the line total.
 		lineTotal := item.EstPriceCents
-		ded := deducted[idx]
+		ded := deductions[idx]
 		if !ded.Covered {
 			totalCents += lineTotal
 		}
@@ -622,12 +636,5 @@ func EnsureShoppingList(ctx context.Context, store db.Store, planID int64, house
 		}
 		written++
 	}
-
-	if written > 0 {
-		summary := BuildConfidenceSummary(map[string]int{ConfidenceEstimate: written}, written)
-		if err := store.UpdatePlanTotal(ctx, planID, totalCents, summary); err != nil {
-			log.Printf("costing: fallback plan total: %v", err)
-		}
-	}
-	return written, nil
+	return written, totalCents
 }

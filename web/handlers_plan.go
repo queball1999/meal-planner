@@ -202,10 +202,12 @@ func buildPricer(store db.Store, chain *pricing.Chain) plan.Pricer {
 // already-priced lines in place instead of CostPlan's delete-and-reprice-
 // everything, so an adjustment like this never re-asks a provider for a line
 // that was already priced (see pricing.RescaleShoppingList).
+//
+// Unlike buildPricer it never returns nil: with no price sources configured
+// the list still has to follow the meals (a skipped meal's ingredients come
+// off it, an unskipped one's go back on), so the rescale runs chain-less and
+// writes any new line as an unpriced estimate.
 func buildRescalePricer(store db.Store, chain *pricing.Chain) plan.Pricer {
-	if chain == nil {
-		return nil
-	}
 	return func(ctx context.Context, planID int64, hh *db.Household) error {
 		if err := catalog.LinkPlanIngredients(ctx, store, hh.ID, planID); err != nil {
 			return err
@@ -1680,11 +1682,15 @@ func guestNote(guests int, slots []string) string {
 // from scratch. Anything that can change *what* the plan contains (a
 // regenerate, a meal swap) must pass false.
 func (s *Server) repriceInBackground(planID int64, hh *db.Household, quantityOnly bool) {
+	// A full reprice needs price sources; without them the chain-less
+	// rescale is the most that can be done, and it still keeps the list in
+	// line with the meals.
 	var pricer plan.Pricer
-	if quantityOnly {
-		pricer = buildRescalePricer(s.store, s.priceChain())
-	} else {
+	if !quantityOnly {
 		pricer = buildPricer(s.store, s.priceChain())
+	}
+	if pricer == nil {
+		pricer = buildRescalePricer(s.store, s.priceChain())
 	}
 
 	s.repriceMu.Lock()

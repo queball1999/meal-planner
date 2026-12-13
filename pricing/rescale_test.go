@@ -136,3 +136,63 @@ func TestRescaleShoppingList_PricesNewIngredient(t *testing.T) {
 		t.Errorf("line total = %d, want 250", line.LineTotalCents)
 	}
 }
+
+// TestRescaleShoppingList_NoChainFollowsMealSkips is the no-price-sources
+// case: skipping a meal must take its ingredients off the list, and
+// unskipping it must put them back, with no chain to price anything.
+func TestRescaleShoppingList_NoChainFollowsMealSkips(t *testing.T) {
+	ctx := context.Background()
+	store, hh := newCostingStore(t)
+
+	p, _ := store.CreatePlan(ctx, db.CreatePlanParams{HouseholdID: hh.ID, WeekStart: "2026-01-05", WeekEnd: "2026-01-11", BudgetCents: 100000})
+	keep, _ := store.CreateMeal(ctx, db.CreateMealParams{PlanID: p.ID, Day: "2026-01-05", Slot: "dinner", Title: "Keep", Effort: "quick", Servings: 2, CookedPortions: 2})
+	skip, _ := store.CreateMeal(ctx, db.CreateMealParams{PlanID: p.ID, Day: "2026-01-06", Slot: "dinner", Title: "Skip", Effort: "quick", Servings: 2, CookedPortions: 2})
+	if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
+		MealID: keep.ID, Name: "flour", Quantity: 1, Unit: "each", EstPriceCents: 60,
+	}); err != nil {
+		t.Fatalf("ingredient: %v", err)
+	}
+	if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
+		MealID: skip.ID, Name: "basil", Quantity: 1, Unit: "each", EstPriceCents: 90,
+	}); err != nil {
+		t.Fatalf("ingredient: %v", err)
+	}
+	if _, err := EnsureShoppingList(ctx, store, p.ID, hh); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	names := func() map[string]bool {
+		items, err := store.ListShoppingListItems(ctx, p.ID)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		out := map[string]bool{}
+		for _, it := range items {
+			if it.Pending {
+				t.Errorf("line %q left pending with no chain to price it", it.DisplayName)
+			}
+			out[it.DisplayName] = true
+		}
+		return out
+	}
+
+	if err := store.SetMealStatus(ctx, skip.ID, db.DaySkipped); err != nil {
+		t.Fatalf("skip: %v", err)
+	}
+	if _, err := RescaleShoppingList(ctx, store, nil, p.ID, hh, nil); err != nil {
+		t.Fatalf("rescale after skip: %v", err)
+	}
+	if got := names(); got["basil"] || !got["flour"] {
+		t.Fatalf("after skip lines = %v, want flour only", got)
+	}
+
+	if err := store.SetMealStatus(ctx, skip.ID, db.DayCooking); err != nil {
+		t.Fatalf("unskip: %v", err)
+	}
+	if _, err := RescaleShoppingList(ctx, store, nil, p.ID, hh, nil); err != nil {
+		t.Fatalf("rescale after unskip: %v", err)
+	}
+	if got := names(); !got["basil"] || !got["flour"] {
+		t.Fatalf("after unskip lines = %v, want flour and basil", got)
+	}
+}

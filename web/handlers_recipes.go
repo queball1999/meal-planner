@@ -15,7 +15,6 @@ import (
 	"goeat/db"
 	"goeat/middleware"
 	"goeat/plan"
-	"goeat/pricing"
 	"goeat/recipes"
 	"goeat/video"
 )
@@ -402,22 +401,11 @@ func (s *Server) refreshShoppingList(ctx context.Context, planID int64) {
 	if err != nil || hh == nil {
 		return
 	}
-	if s.priceChain() != nil {
-		// Quantity-only: lines that are already priced keep their price and
-		// are rescaled, an ingredient the edit added is priced fresh, and one
-		// it removed is dropped (pricing.RescaleShoppingList).
-		s.repriceInBackground(planID, hh, true)
-		return
-	}
-	// No pricing chain, so nothing above would touch an existing list
-	// (EnsureShoppingList is a no-op once there is one). Rebuild it unpriced.
-	if err := s.store.DeleteShoppingListItems(ctx, planID); err != nil {
-		log.Printf("recipe sync: clear shopping list for plan %d: %v", planID, err)
-		return
-	}
-	if _, err := pricing.EnsureShoppingList(ctx, s.store, planID, hh); err != nil {
-		log.Printf("recipe sync: rebuild shopping list for plan %d: %v", planID, err)
-	}
+	// Quantity-only: lines that are already priced keep their price and are
+	// rescaled, an ingredient the edit added is priced fresh (or written as an
+	// estimate with no price sources), and one it removed is dropped
+	// (pricing.RescaleShoppingList).
+	s.repriceInBackground(planID, hh, true)
 }
 
 // handleRecipeReimport re-fetches the source page and replaces the recipe's

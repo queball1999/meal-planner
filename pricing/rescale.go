@@ -16,7 +16,9 @@ import (
 // line), a line that is already priced keeps its resolved store/price/source
 // and is only rescaled to the new quantity; nothing is asked of a provider
 // (cache, scraper, or AI) for it. Only a line that is new (a meal came back)
-// or was never priced gets the normal seed-and-resolve treatment.
+// or was never priced gets the normal seed-and-resolve treatment. chain may be
+// nil (no price sources configured): the list is still brought in line with
+// the meals, and new lines are written as unpriced estimates.
 func RescaleShoppingList(
 	ctx context.Context,
 	store db.Store,
@@ -84,7 +86,12 @@ func RescaleShoppingList(
 
 	ProgressFrom(ctx).Note(fmt.Sprintf("%d line(s) kept their price and were rescaled; %d need a fresh price", len(rescaled), len(toSeed)))
 
-	if len(toSeed) > 0 {
+	if len(toSeed) > 0 && chain == nil {
+		// No price sources configured: nothing would ever resolve a seeded
+		// (pending) line, so write the new lines as plain estimates instead -
+		// the same lines EnsureShoppingList writes for a fresh plan.
+		writeEstimateLines(ctx, store, planID, toSeed, toSeedDed)
+	} else if len(toSeed) > 0 {
 		seeded, serr := seedItems(ctx, store, planID, toSeed, toSeedDed)
 		if serr != nil {
 			return nil, serr
