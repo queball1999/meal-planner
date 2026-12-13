@@ -140,9 +140,10 @@ func TestScaleMealsForDayIsIdempotent(t *testing.T) {
 	}
 }
 
-// Leftover slots carry no ingredients of their own - their portions come from
-// the meal that cooked them - so a headcount change must leave them alone.
-func TestScaleMealsForDaySkipsLeftovers(t *testing.T) {
+// Leftover slots carry no ingredients of their own - their food comes from
+// the meal that cooked them - but they feed the day's people: a headcount
+// change moves their servings and leaves any ingredient rows alone.
+func TestScaleMealsForDayLeftoversFollowHeadcount(t *testing.T) {
 	ctx := context.Background()
 	store, hh := newPlansTestStore(t)
 	planID, mealID := seedScalableDay(t, store, hh.ID)
@@ -154,12 +155,12 @@ func TestScaleMealsForDaySkipsLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scale: %v", err)
 	}
-	if res.MealsScaled != 0 {
-		t.Fatalf("MealsScaled = %d, want 0", res.MealsScaled)
+	if res.IngredientsScaled != 0 {
+		t.Fatalf("IngredientsScaled = %d, want 0", res.IngredientsScaled)
 	}
 	m, _ := store.GetMealByID(ctx, mealID)
-	if m.Servings != 2 {
-		t.Errorf("leftover meal servings = %d, want it left at 2", m.Servings)
+	if m.Servings != 8 || m.CookedPortions != 8 {
+		t.Errorf("leftover meal = %d srv / %d cooked, want 8/8", m.Servings, m.CookedPortions)
 	}
 }
 

@@ -3977,10 +3977,13 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     padding: 0;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    /* Every card the same height: the tallest sets the row, and the
+       content below is clamped so that is never far off. */
+    grid-auto-rows: 1fr;
     gap: var(--sp-4);
 }
 
-.recipe-card {
+.recipe-tile {
     position: relative;
     display: flex;
     flex-direction: column;
@@ -3991,29 +3994,35 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.recipe-card:hover {
+.recipe-tile:hover {
     transform: translateY(-2px);
     box-shadow: 0 4px 14px rgb(0 0 0 / 0.1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .recipe-card, .recipe-card:hover { transition: none; transform: none; }
+    .recipe-tile, .recipe-tile:hover { transition: none; transform: none; }
 }
 
-.recipe-card__media {
+/* One frame for every photo: whatever its own shape, it is cropped to fill
+   16:10 (object-fit: cover, centred), so a tall phone shot and a wide
+   banner make the same-size card. */
+.recipe-tile__media {
     display: block;
+    flex: 0 0 auto;
     aspect-ratio: 16 / 10;
+    overflow: hidden;
     background: var(--bg);
 }
 
-.recipe-card__media img {
+.recipe-tile__media img {
     width: 100%;
     height: 100%;
     object-fit: cover;
+    object-position: center;
     display: block;
 }
 
-.recipe-card__placeholder {
+.recipe-tile__placeholder {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4021,10 +4030,10 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     height: 100%;
 }
 
-.recipe-card__placeholder .icon { width: 3rem; height: 3rem; opacity: 0.7; }
+.recipe-tile__placeholder .icon { width: 3rem; height: 3rem; opacity: 0.7; }
 
 /* The checkbox sits on the photo; a filled chip behind it keeps it legible. */
-.recipe-card__check {
+.recipe-tile__check {
     position: absolute;
     top: var(--sp-2);
     left: var(--sp-2);
@@ -4036,7 +4045,7 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     cursor: pointer;
 }
 
-.recipe-card__body {
+.recipe-tile__body {
     flex: 1 1 auto;
     display: grid;
     align-content: start;
@@ -4044,18 +4053,28 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     padding: var(--sp-3) var(--sp-3) 0;
 }
 
-.recipe-card__title {
+.recipe-tile__title {
     font-weight: var(--weight-semi);
     color: var(--text);
     text-decoration: none;
     overflow-wrap: anywhere;
+    /* Two lines, always: long titles are cut, short ones keep the room. */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.35;
+    min-height: calc(2 * 1.35em);
 }
 
-.recipe-card__title:hover { color: var(--accent-text); }
+.recipe-tile__title:hover { color: var(--accent-text); }
 
-.recipe-card__meta {
+.recipe-tile__meta {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     align-items: center;
     gap: var(--sp-1) var(--sp-3);
     margin: 0;
@@ -4063,13 +4082,71 @@ ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display
     color: var(--text-muted);
 }
 
-.recipe-card__meta .icon { width: 14px; height: 14px; }
+.recipe-tile__meta .icon { width: 14px; height: 14px; }
 
-.recipe-card__tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+/* One row of tags; the rest are on the recipe page. */
+.recipe-tile__tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); max-height: 1.6rem; overflow: hidden; }
 
-.recipe-card__actions {
+.recipe-tile__actions {
     display: flex;
     justify-content: flex-end;
     gap: var(--sp-1);
     padding: var(--sp-2) var(--sp-2) var(--sp-2);
 }
+
+/* Leftover notes on a plan card: where its leftovers go, where they came
+   from, and what's cooked that nobody is down to eat. */
+.meal-card__leftovers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--sp-2);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+}
+.meal-card__leftovers span { display: inline-flex; align-items: center; gap: 2px; }
+.meal-card__leftovers .icon { width: 12px; height: 12px; }
+.meal-card__spare {
+    padding: 0 var(--sp-2);
+    border-radius: var(--radius-full);
+    background: var(--accent-bg);
+    color: var(--accent-text);
+    font-weight: var(--weight-semi);
+}
+
+/* Generate dialog, step 2: one box to search recipes, name a meal or paste
+   a link; its matches drop down beneath it only while wanted. */
+.ask-search { display: flex; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.ask-search .field-input { flex: 1 1 auto; }
+.recipe-picker--drop { max-height: 15rem; margin-bottom: var(--sp-2); }
+
+/* Recipes: cards / list switch. Selected is a fill, not a ring. */
+.view-switch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius);
+    background: var(--bg);
+    align-self: stretch;
+}
+.view-switch__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+}
+.view-switch__btn:hover { background: var(--border); color: var(--text); }
+.view-switch__btn.is-active { background: var(--accent-bg); color: var(--accent-text); }
+@media (max-width: 34rem) { .view-switch__btn span { display: none; } }
+
+/* Lists in the generate dialog are tiles, not bullets: outrank modal.css's
+   ".modal-dialog__body ul" indent. */
+.modal-dialog__body ul.ask-list,
+.modal-dialog__body ul.onhand-list,
+.modal-dialog__body ul.recipe-picker,
+.modal-dialog__body ul.link-imports { padding-left: 0; }
+
+.field.view-switch { flex-direction: row; align-self: flex-end; }

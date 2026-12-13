@@ -30,6 +30,13 @@ type MaterializeParams struct {
 	// servings stay at Portions; cooked_portions and every ingredient cover
 	// both.
 	ExtraPortions float64
+
+	// KeepYield cooks the whole recipe when it makes more than the day needs
+	// (a lasagna for 8 with 2 eating) instead of scaling it down: the
+	// difference is spare portions, there for a later meal's leftovers. Set
+	// when the household is fine with leftovers. A recipe that makes less
+	// than the day needs is scaled up as usual.
+	KeepYield bool
 }
 
 // MaterializeResult reports what was written, so a caller can tell the user
@@ -38,6 +45,7 @@ type MaterializeResult struct {
 	MealID      int64
 	Title       string
 	Servings    int
+	Cooked      int // portions cooked; above Servings when KeepYield kept a batch
 	Ingredients int
 	// Unquantified names the recipe lines whose amount was free text with no
 	// number in it ("a pinch", "to taste"). They are still added to the meal -
@@ -86,6 +94,13 @@ func MaterializeRecipe(ctx context.Context, store db.Store, p MaterializeParams)
 		}
 	}
 
+	// The whole batch, when it covers more than the day needs.
+	keepBatch := p.KeepYield && baseServings >= 1 && p.Portions > 0 &&
+		float64(baseServings) > p.Portions+p.ExtraPortions && baseServings > servings
+	if keepBatch {
+		cooked, factor = baseServings, 1
+	}
+
 	if err := replaceSlot(ctx, store, p.PlanID, p.Date, p.Slot); err != nil {
 		return nil, err
 	}
@@ -106,7 +121,7 @@ func MaterializeRecipe(ctx context.Context, store db.Store, p MaterializeParams)
 		return nil, fmt.Errorf("create meal: %w", err)
 	}
 
-	res := &MaterializeResult{MealID: meal.ID, Title: recipe.Title, Servings: servings}
+	res := &MaterializeResult{MealID: meal.ID, Title: recipe.Title, Servings: servings, Cooked: cooked}
 
 	if err := copySteps(ctx, store, recipe.ID, meal.ID, servings); err != nil {
 		// A meal without its steps is still a meal you can shop for, so this
@@ -121,7 +136,7 @@ func MaterializeRecipe(ctx context.Context, store db.Store, p MaterializeParams)
 	// Recording the 1.8 amounts as the 2-serving baseline would leave the meal
 	// 10% short for good, whoever ate on that day afterwards.
 	frac := 1.0
-	if baseServings >= 1 && p.Portions > 0 {
+	if baseServings >= 1 && p.Portions > 0 && !keepBatch {
 		frac = p.Portions / float64(servings)
 	}
 	res.Ingredients, res.Unquantified, err = writeIngredients(ctx, store, p.HouseholdID, recipe.ID, meal.ID, factor/frac)

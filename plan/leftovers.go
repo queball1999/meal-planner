@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -133,3 +134,79 @@ func PlanLeftovers(ctx context.Context, store db.Store, planID int64, tolerance 
 
 	return nil
 }
+
+// ReconcileLeftovers makes every meal that feeds leftovers cook what it has
+// to: its own servings plus the servings of each leftover meal eating from
+// it. It runs after anything that can change those numbers - a day's
+// headcount, a leftover added or removed, a swap, a regenerate - so a plan
+// never promises leftovers the cooking won't make.
+//
+// A meal short of what its leftovers need grows (ingredients with it). One
+// cooking more than its own batch and its leftovers need shrinks back - the
+// extra a removed leftover meal added doesn't stay on the shopping list. A
+// meal's own batch (a recipe kept at its full yield, a generated batch-cook)
+// is never cut: that surplus is spare portions, shown on the plan.
+//
+// Leftover meals that are skipped or eaten out eat nothing; a source that is
+// itself skipped is left alone (Correct meal plan reports that).
+func ReconcileLeftovers(ctx context.Context, store db.Store, planID int64) (changed int, err error) {
+	meals, err := store.ListMealsByPlan(ctx, planID)
+	if err != nil {
+		return 0, fmt.Errorf("reconcile leftovers: %w", err)
+	}
+	eaten := map[int64]int{}
+	for _, m := range meals {
+		if m.IsLeftover && m.LeftoverSourceMealID != nil && cooking(m) {
+			eaten[*m.LeftoverSourceMealID] += m.Servings
+		}
+	}
+	for _, m := range meals {
+		if m.IsLeftover || !cooking(m) {
+			continue
+		}
+		need := m.Servings + eaten[m.ID]
+		own := OwnBatch(m)
+		target := m.CookedPortions
+		switch {
+		case need > m.CookedPortions:
+			target = need
+		case m.CookedPortions > max(own, need):
+			target = max(own, need)
+		}
+		if target == m.CookedPortions {
+			continue
+		}
+		if err := store.SetMealCooked(ctx, m.ID, target); err != nil {
+			return changed, fmt.Errorf("reconcile leftovers: meal %d: %w", m.ID, err)
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// OwnBatch is what a meal cooks for itself at today's servings: its
+// as-created batch ratio (cooked over servings) applied to its servings,
+// never less than its servings.
+func OwnBatch(m *db.Meal) int {
+	own := m.Servings
+	if m.BaseServings > 0 && m.BaseCookedPortions > m.BaseServings {
+		ratio := int(math.Round(float64(m.BaseCookedPortions) * float64(m.Servings) / float64(m.BaseServings)))
+		own = max(own, ratio)
+	}
+	return own
+}
+
+// SpareLeftovers is the portions a meal cooks that nobody is down to eat:
+// cooked minus its own servings minus its leftover meals' servings. dependents
+// is every leftover meal sourced from it.
+func SpareLeftovers(m *db.Meal, dependents []*db.Meal) int {
+	spare := m.CookedPortions - m.Servings
+	for _, d := range dependents {
+		if cooking(d) {
+			spare -= d.Servings
+		}
+	}
+	return max(0, spare)
+}
+
+func cooking(m *db.Meal) bool { return m.Status == "" || m.Status == db.DayCooking }

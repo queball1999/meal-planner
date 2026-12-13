@@ -276,6 +276,45 @@ func (s *store) scaleDay(ctx context.Context, planID int64, date string, base fl
 		res.MealsScaled++
 	}
 
+	// Leftover meals carry no ingredients of their own, but they feed the
+	// day's people too: their servings follow the day, and the meal they eat
+	// from is made to cook enough by plan.ReconcileLeftovers.
+	lrows, err := tx.QueryContext(ctx,
+		`SELECT id, slot FROM meals WHERE plan_id = ? AND day = ? AND is_leftover = 1`, planID, date)
+	if err != nil {
+		return res, err
+	}
+	type lo struct {
+		id   int64
+		slot string
+	}
+	var los []lo
+	for lrows.Next() {
+		var l lo
+		if err := lrows.Scan(&l.id, &l.slot); err != nil {
+			lrows.Close()
+			return res, err
+		}
+		los = append(los, l)
+	}
+	lrows.Close()
+	for _, l := range los {
+		portions := base
+		if v, ok := slotPortions[l.slot]; ok && v >= 1 {
+			portions = v
+		}
+		servings := int(math.Round(portions))
+		if servings < 1 {
+			servings = 1
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE meals SET servings = ?, cooked_portions = ?, base_servings = ?, base_cooked_portions = ? WHERE id = ?`,
+			servings, servings, servings, servings, l.id); err != nil {
+			return res, err
+		}
+		res.MealsScaled++
+	}
+
 	if err := tx.Commit(); err != nil {
 		return res, err
 	}

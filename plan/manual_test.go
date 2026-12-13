@@ -122,23 +122,27 @@ func TestAddLeftoverMeal(t *testing.T) {
 	}
 
 	src, _ := store.GetMealByID(ctx, chili.ID)
-	if src.Servings != 2 || src.CookedPortions != 4 || src.BaseCookedPortions != 4 {
-		t.Errorf("source = %d srv, %d cooked (base %d), want 2 srv, 4 cooked (base 4)",
+	// The extra is not baked into the baseline, so it can be taken back.
+	if src.Servings != 2 || src.CookedPortions != 4 || src.BaseCookedPortions != 2 {
+		t.Errorf("source = %d srv, %d cooked (base %d), want 2 srv, 4 cooked (base 2)",
 			src.Servings, src.CookedPortions, src.BaseCookedPortions)
 	}
 	ings, _ := store.ListIngredientsByMeal(ctx, chili.ID)
-	if len(ings) != 1 || ings[0].Quantity != 400 || ings[0].BaseQuantity != 400 {
-		t.Errorf("source ingredients = %+v, want rice doubled to 400", ings)
+	if len(ings) != 1 || ings[0].Quantity != 400 || ings[0].BaseQuantity != 200 {
+		t.Errorf("source ingredients = %+v, want rice doubled to 400 over a 200 baseline", *ings[0])
 	}
 	left, _ := store.GetMealByID(ctx, res.MealID)
 	if !left.IsLeftover || left.LeftoverSourceMealID == nil || *left.LeftoverSourceMealID != chili.ID {
 		t.Errorf("leftover meal = %+v, want it tied to the chili", left)
 	}
 
-	// A rescale of the source's day keeps the extra: 2 people still means
-	// cooking for 4.
+	// A rescale of the source's day, then the reconcile every plan change
+	// runs, keeps the extra: 2 people still means cooking for 4.
 	if _, err := store.ScaleMealsForDay(ctx, p.ID, "2026-10-12", 2); err != nil {
 		t.Fatalf("rescale: %v", err)
+	}
+	if _, err := ReconcileLeftovers(ctx, store, p.ID); err != nil {
+		t.Fatal(err)
 	}
 	if src, _ = store.GetMealByID(ctx, chili.ID); src.CookedPortions != 4 {
 		t.Errorf("after rescale the source cooks %d, want it to still cook 4", src.CookedPortions)

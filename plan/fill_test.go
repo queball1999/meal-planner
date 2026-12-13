@@ -120,3 +120,54 @@ func TestFillMatchesNamedAskToRecipe(t *testing.T) {
 		t.Errorf("unmatched = %v, want [Unicorn Toast]", res.Unmatched)
 	}
 }
+
+// With leftovers welcome, a recipe that makes more than the day's people is
+// cooked whole, and its spare portions become the next day's lunch instead
+// of another recipe - one leftover meal a day per batch.
+func TestFillUsesBatchSurplusForLeftovers(t *testing.T) {
+	ctx := context.Background()
+	store, hhID := newGenerateTestStore(t) // 2 people, leftovers on by default
+	lasagna, err := store.CreateCatalogRecipe(ctx, db.CreateCatalogRecipeParams{HouseholdID: hhID, Title: "Lasagna", SourceKind: "manual", Servings: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.AddCatalogRecipeIngredient(ctx, lasagna.ID, "noodles", "600", "g", 0)
+	addRecipe(t, store, hhID, "Tacos")
+
+	mon := testWeek.AddDate(0, 0, 1).Format("2006-01-02")
+	tue := testWeek.AddDate(0, 0, 2).Format("2006-01-02")
+	req := &db.PlanRequest{
+		Recipes: []db.PlanRequestRecipe{{ID: lasagna.ID, Title: lasagna.Title}},
+		Slots:   []db.PlanSlot{{Date: mon, Slot: "dinner"}, {Date: tue, Slot: "lunch"}, {Date: tue, Slot: "dinner"}},
+	}
+	res, err := FillFromRecipes(ctx, store, hhID, testWeek, testWeek, req, rand.New(rand.NewSource(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Leftovers != 1 || res.Filled != 3 {
+		t.Fatalf("filled %d (%d leftovers), want 3 with 1 leftover", res.Filled, res.Leftovers)
+	}
+	meals, _ := store.ListMealsByPlan(ctx, res.PlanID)
+	by := map[string]*db.Meal{}
+	for _, m := range meals {
+		by[m.Day+"|"+m.Slot] = m
+	}
+	src := by[mon+"|dinner"]
+	if src == nil || src.Title != "Lasagna" || src.Servings != 2 || src.CookedPortions != 6 {
+		t.Fatalf("Mon dinner = %+v, want Lasagna for 2 cooking the whole 6", src)
+	}
+	if ings, _ := store.ListIngredientsByMeal(ctx, src.ID); len(ings) != 1 || ings[0].Quantity != 600 {
+		t.Errorf("lasagna noodles = %v, want the whole recipe's 600", ings[0].Quantity)
+	}
+	lunch := by[tue+"|lunch"]
+	if lunch == nil || !lunch.IsLeftover || lunch.LeftoverSourceMealID == nil || *lunch.LeftoverSourceMealID != src.ID {
+		t.Errorf("Tue lunch = %+v, want the lasagna's leftovers", lunch)
+	}
+	if d := by[tue+"|dinner"]; d == nil || d.Title != "Tacos" {
+		t.Errorf("Tue dinner = %+v, want Tacos (one leftover meal a day)", d)
+	}
+	deps, _ := store.ListLeftoversSourcedFromMeal(ctx, src.ID)
+	if spare := SpareLeftovers(src, deps); spare != 2 {
+		t.Errorf("spare = %d, want 2 still uneaten", spare)
+	}
+}

@@ -197,6 +197,15 @@
                 <span>{{$cell.Effort}}</span>
                 <span>&middot; {{$cell.Servings}} srv</span>
                 {{if $cell.IsLeftover}}<span class="badge badge-muted" title="Leftovers">{{icon "recycle"}}</span>{{end}}
+            </div>
+            {{if or $cell.From $cell.Feeds $cell.Spare}}
+            <div class="meal-card__leftovers">
+                {{if $cell.From}}<span title="Eats the leftovers of {{$cell.From}}">{{icon "recycle"}} From {{$cell.From}}</span>{{end}}
+                {{range $cell.Feeds}}<span title="Cooks extra for {{.}}">{{icon "recycle"}} Feeds {{.}}</span>{{end}}
+                {{if $cell.Spare}}<span class="meal-card__spare" title="Makes {{$cell.Cooked}} - {{$cell.Spare}} not planned for anyone yet. Fill a later lunch or dinner with its leftovers.">+{{$cell.Spare}} spare {{if eq $cell.Spare 1}}portion{{else}}portions{{end}}</span>{{end}}
+            </div>
+            {{end}}
+            <div class="meal-card__meta meal-card__meta--rest">
                 {{if $cell.Locked}}<span title="Locked">{{icon "lock"}}</span>{{end}}
                 {{if and $cell.Status (ne $cell.Status "cooking")}}
                 <span class="badge badge-muted">{{if eq $cell.Status "eating_out"}}Eating out{{else}}Skipped{{end}}</span>

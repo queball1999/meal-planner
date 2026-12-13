@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"testing"
+	"time"
 
 	"goeat/db"
 )
@@ -164,5 +165,48 @@ func TestPlanLeftoversNoopWhenToleranceOff(t *testing.T) {
 	}
 	if len(leftoverIDs(t, store, p.ID)) != 0 {
 		t.Errorf("meals were marked leftover with tolerance off")
+	}
+}
+
+// The source of a leftover meal follows both ends: more people at the
+// leftover meal make it cook more, and clearing the leftover meal takes the
+// extra back off.
+func TestReconcileLeftoversFollowsDependents(t *testing.T) {
+	store, hh := manualTestStore(t)
+	ctx := context.Background()
+	p, _, err := CreateManual(ctx, store, hh.ID, time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chili := manualTestMeal(t, store, p.ID, "2026-10-12", "dinner", "Chili", 2, 2)
+	res, err := AddLeftoverMeal(ctx, store, LeftoverParams{PlanID: p.ID, SourceMealID: chili.ID, Date: "2026-10-13", Slot: "lunch", Portions: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Tuesday now feeds 4: the leftovers have to cover 4.
+	if _, err := store.ScaleMealsForDay(ctx, p.ID, "2026-10-13", 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReconcileLeftovers(ctx, store, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	src, _ := store.GetMealByID(ctx, chili.ID)
+	if src.CookedPortions != 6 {
+		t.Errorf("source cooks %d, want 6 (2 eating + 4 leftovers)", src.CookedPortions)
+	}
+	if ings, _ := store.ListIngredientsByMeal(ctx, chili.ID); ings[0].Quantity != 600 {
+		t.Errorf("rice = %v, want 600 for 6 portions", ings[0].Quantity)
+	}
+
+	// The leftover meal goes: back to cooking for 2.
+	if err := store.DeleteMeal(ctx, res.MealID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReconcileLeftovers(ctx, store, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if src, _ = store.GetMealByID(ctx, chili.ID); src.CookedPortions != 2 {
+		t.Errorf("source cooks %d after its leftovers were removed, want 2", src.CookedPortions)
 	}
 }

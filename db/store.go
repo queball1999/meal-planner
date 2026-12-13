@@ -252,6 +252,7 @@ type Store interface {
 	ScaleMealFromBaseline(ctx context.Context, mealID int64, factor float64) error
 	MoveMeal(ctx context.Context, mealID int64, day, slot string) (displaced string, err error)
 	ExtendMealCooked(ctx context.Context, mealID int64, extra int) error
+	SetMealCooked(ctx context.Context, mealID int64, cooked int) error
 	UpdateMealLeftover(ctx context.Context, mealID int64, isLeftover bool, sourceMealID *int64) error
 	UpdateMealTitle(ctx context.Context, mealID int64, title, effort string, servings, cookedPortions int) error
 	DeleteMealIngredients(ctx context.Context, mealID int64) error

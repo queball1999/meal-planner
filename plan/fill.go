@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ type FillResult struct {
 	Filled int // slots given a saved recipe
 	Empty  int // ticked slots left empty: not enough saved recipes
 	Kept   int // meals carried over from the plan this one replaces
+	// Leftovers is how many of Filled eat an earlier meal's spare portions.
+	Leftovers int
 	// Unmatched are named meals ("Eggs") no saved recipe's title matched, so
 	// nothing could be planned for them without a model.
 	Unmatched []string
@@ -223,27 +226,88 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	placed := materializePins(ctx, store, householdID, p.ID, pins, portions)
 	res.Filled += placed
 	res.Empty += len(pins) - placed
+	// Walk the open slots in week order. With leftovers welcome, a lunch or
+	// dinner recipe keeps its whole batch (KeepYield) and what it makes
+	// beyond the day's people is offered to the next ticked lunch or dinner
+	// within leftoverMaxDayGap - eaten as leftovers instead of cooking
+	// another recipe. A recipe that loses its slot that way goes to the next
+	// slot with none; a picked recipe never gives its slot up.
+	type surplus struct {
+		mealID int64
+		day    time.Time
+		spare  int
+		fedOn  string // the last date it fed a leftover meal: one a day
+	}
+	var batches []surplus
+	var spareRecipes []*db.CatalogRecipe
+	isFirst := map[int64]bool{}
+	for _, rc := range first {
+		isFirst[rc.ID] = true
+	}
+	tolerance := profile.LeftoverTolerance
 	for _, s := range open {
-		rc := assign[s]
-		if rc == nil {
-			res.Empty++
-			continue
-		}
 		dayPortions := portions
 		if day, _ := store.GetPlanDay(ctx, p.ID, s.date); day != nil && day.Portions > 0 {
 			dayPortions = day.Portions
 		}
-		if _, err := MaterializeRecipe(ctx, store, MaterializeParams{
+		rc := assign[s]
+		date, _ := time.Parse("2006-01-02", s.date)
+
+		if tolerance && s.slot != "breakfast" && (rc == nil || !isFirst[rc.ID]) {
+			need := max(1, int(math.Round(dayPortions)))
+			used := false
+			for i := range batches {
+				if batches[i].spare < need || batches[i].fedOn == s.date ||
+					date.Sub(batches[i].day) > leftoverMaxDayGap*24*time.Hour {
+					continue
+				}
+				if _, err := AddLeftoverMeal(ctx, store, LeftoverParams{
+					PlanID: p.ID, SourceMealID: batches[i].mealID, Date: s.date, Slot: s.slot, Portions: dayPortions,
+				}); err != nil {
+					log.Printf("plan: fill %s %s with leftovers of meal %d: %v", s.date, s.slot, batches[i].mealID, err)
+					break
+				}
+				batches[i].spare -= need
+				batches[i].fedOn = s.date
+				used = true
+				break
+			}
+			if used {
+				if rc != nil {
+					spareRecipes = append(spareRecipes, rc)
+				}
+				res.Filled++
+				res.Leftovers++
+				continue
+			}
+		}
+
+		if rc == nil && len(spareRecipes) > 0 {
+			rc, spareRecipes = spareRecipes[0], spareRecipes[1:]
+		}
+		if rc == nil {
+			res.Empty++
+			continue
+		}
+		mr, err := MaterializeRecipe(ctx, store, MaterializeParams{
 			PlanID: p.ID, HouseholdID: householdID, CatalogRecipeID: rc.ID,
 			Date: s.date, Slot: s.slot, Portions: dayPortions,
-		}); err != nil {
+			KeepYield: tolerance && s.slot != "breakfast",
+		})
+		if err != nil {
 			log.Printf("plan: fill %s %s with recipe %d: %v", s.date, s.slot, rc.ID, err)
 			res.Empty++
 			continue
 		}
 		res.Filled++
+		if mr.Cooked > mr.Servings {
+			batches = append(batches, surplus{mealID: mr.MealID, day: date, spare: mr.Cooked - mr.Servings})
+		}
 	}
 	copyMeals(ctx, store, p.ID, kept)
+	if _, err := ReconcileLeftovers(ctx, store, p.ID); err != nil {
+		log.Printf("plan: fill: %v", err)
+	}
 
 	if err := store.UpdatePlanStatus(ctx, p.ID, "ready"); err != nil {
 		return res, fmt.Errorf("update plan status: %w", err)

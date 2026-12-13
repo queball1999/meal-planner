@@ -473,6 +473,9 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 		j.EmitStatus("Keeping the meals you didn't replan…")
 		copyMeals(ctx, store, planID, st.kept)
 	}
+	if _, err := ReconcileLeftovers(ctx, store, planID); err != nil {
+		log.Printf("plan: %v", err)
+	}
 
 	j.EmitStatus("Finishing up…")
 

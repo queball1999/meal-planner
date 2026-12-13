@@ -30,7 +30,7 @@
 
      The modal's own form always posts to /plan/generate. */}}
 {{define "partials/must_include_modal.html"}}
-{{template "partials/modal_open.html" dict "ID" "must-include-modal" "Title" "Anything you want to eat?" "Form" true}}
+{{template "partials/modal_open.html" dict "ID" "must-include-modal" "Title" "Which meals should it plan?" "Large" true}}
   <form method="POST" action="/plan/generate" id="must-include-form" data-has-llm="{{if .Data.HasLLM}}true{{else}}false{{end}}">
     {{.CSRFField}}
     <input type="hidden" name="week" id="must-include-week" value="">
@@ -82,76 +82,52 @@
     </div>
 
     <div id="must-include-step-2" tabindex="-1" hidden>
+    <div class="gen-when">
+      <span class="gen-when__icon" aria-hidden="true">{{icon "chef-hat"}}</span>
+      <div>
+        <strong>Add recipes or name meals to include</strong>
+        {{if .Data.HasLLM}}
+        <p class="gen-when__note">Add saved recipes or name a dish - the plan builds the rest around them. Leave it empty to let it decide.</p>
+        {{else}}
+        <p class="gen-when__note">No AI provider is set up: what you add goes in first, and the rest is picked from your saved recipes.</p>
+        {{end}}
+      </div>
+    </div>
+
+    {{/* One box for everything: it filters saved recipes as you type; Add
+         (or Enter) picks the match, asks for the typed name, or - for a
+         link - imports the recipe (POST /plan/recipe-new). */}}
+    <div class="ask-search">
+      <input class="field-input" id="must-include-q" type="search" autocomplete="off" maxlength="300"
+             placeholder="Search your recipes, name a meal, or paste a link" aria-label="Search recipes or name a meal">
+      <button type="button" class="btn btn-primary" id="ask-add-btn">{{icon "plus"}} Add</button>
+    </div>
+    <ul class="recipe-picker recipe-picker--drop" id="must-include-list" role="listbox" aria-multiselectable="true"
+        aria-label="Saved recipes" hidden></ul>
+    <p class="field-hint" id="must-include-empty" hidden>No saved recipe matches - press Add to ask for it by name.</p>
+    <ul class="link-imports" id="link-imports" aria-live="polite"></ul>
+
+    <div class="slot-toolbar">
+      <button type="button" class="btn btn-secondary btn-sm" id="ask-browse" aria-pressed="false">{{icon "book"}} Browse my recipes</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="must-include-reuse-btn" hidden>{{icon "history"}} Reuse an earlier request</button>
+    </div>
     <div class="field" id="must-include-reuse-field" hidden>
-      <label class="field-label" for="must-include-reuse">Reuse an earlier request</label>
-      <select class="field-input" id="must-include-reuse">
+      <select class="field-input" id="must-include-reuse" aria-label="Reuse an earlier request">
         <option value="">Start fresh</option>
       </select>
-      <p class="field-hint">Loads what you asked for that week - recipes, typed meals and on-hand food - so you can send it again or change it first.</p>
+      <p class="field-hint">Loads what you asked for that week, so you can send it again or change it first.</p>
     </div>
 
-    {{if .Data.HasLLM}}
-    <p class="text-muted">
-      Pick from your saved recipes, or just describe something - the plan will
-      build the rest around it. Leave both blank to let it decide.
-    </p>
-    {{else}}
-    <p class="text-muted">
-      No AI provider is set up, so the plan is built from your saved recipes:
-      the ones you pick go in first, the rest are chosen for you. Paste a
-      recipe link below to import it and add it.
-    </p>
-    {{end}}
-
-    <div class="field">
-      <label class="field-label" for="must-include-q">Search your saved recipes</label>
-      <input class="field-input" id="must-include-q" type="search" autocomplete="off"
-             placeholder="Type to filter…">
-    </div>
-    <ul class="recipe-picker" id="must-include-list" role="listbox" aria-multiselectable="true"
-        aria-label="Saved recipes"></ul>
-    <p class="field-hint" id="must-include-empty" hidden>
-      No saved recipes match. Import or write one on the
-      <a href="/recipes">Recipes</a> page, or just type it below instead.
-    </p>
     {{/* Each picked recipe or named meal is a row: which slots it goes in,
          every day or once, a note for the planner, and (owners) whether to
          remember it every week. See parseMealAsks for the fields. */}}
     <ul class="ask-list" id="must-include-selected" aria-live="polite"></ul>
-    <div class="ask-add">
-      <input class="field-input" id="ask-add-title" type="text" maxlength="120" autocomplete="off"
-             placeholder="Or name a meal to pin, e.g. Eggs" aria-label="Name a meal">
-      <button type="button" class="btn btn-secondary btn-sm" id="ask-add-btn">{{icon "plus"}} Add</button>
-    </div>
+    <p class="field-hint" id="ask-count" aria-live="polite"></p>
     {{if .CanOwn}}<input type="hidden" name="asks_present" value="1">{{end}}
+    <input type="hidden" name="must_include_text" id="must-include-text" value="">
     <template id="ask-icon-recipe">{{icon "book"}}</template>
     <template id="ask-icon-note">{{icon "note"}}</template>
     <template id="ask-icon-pin">{{icon "pin"}}</template>
-
-    <div class="field">
-      {{if .Data.HasLLM}}
-      <label class="field-label" for="must-include-text">Or type meals you want (one per line)</label>
-      <textarea class="field-input" id="must-include-text" name="must_include_text" rows="3"
-                placeholder="e.g. something with salmon on Friday, or paste a recipe link"></textarea>
-      {{else}}
-      <label class="field-label" for="must-include-text">Or paste recipe links (one per line)</label>
-      <textarea class="field-input" id="must-include-text" name="must_include_text" rows="3"
-                placeholder="https://…"></textarea>
-      {{end}}
-      <p class="field-hint">{{icon "link"}} A pasted recipe link is imported into your Recipes and added above.</p>
-      <ul class="link-imports" id="link-imports" aria-live="polite"></ul>
-    </div>
-
-    <div class="field"{{if not .Data.HasLLM}} hidden{{end}}>
-      <label class="field-label" for="must-include-novelty">For every other meal</label>
-      <input class="novelty-range" id="must-include-novelty" name="novelty" type="range"
-             min="0" max="100" step="10" value="50" aria-describedby="must-include-novelty-hint">
-      <div class="novelty-scale" aria-hidden="true">
-        <span>Stick to what I know</span>
-        <span>Try something new</span>
-      </div>
-      <p class="field-hint" id="must-include-novelty-hint" aria-live="polite"></p>
-    </div>
 
     <div class="modal-dialog__footer modal-dialog__footer--sticky">
       <span class="field-hint modal-dialog__step">Step 2 of 4</span>
@@ -161,29 +137,29 @@
     </div>
 
     <div id="must-include-step-3" tabindex="-1" hidden>
-    <p class="text-muted">
-      List what's already in the fridge or pantry and the plan will use it up
-      first - leftovers, half-used veg, the chicken that needs eating. Leave it
-      blank to skip.
-    </p>
-
-    <div class="field">
-      <label class="field-label" for="onhand-name">Add an ingredient</label>
-      <div class="onhand-add">
-        <select class="field-input onhand-add__name" id="onhand-name"></select>
-        <input class="field-input onhand-add__qty" id="onhand-qty" type="number" inputmode="decimal"
-               min="0.01" step="any" value="1" aria-label="Quantity">
-        {{template "unitSelect" dict "name" "" "id" "onhand-unit" "current" "each" "class" "onhand-add__unit"}}
-        <button type="button" class="btn btn-primary onhand-add__btn" id="onhand-add">{{icon "plus"}} Add</button>
+    <div class="gen-when">
+      <span class="gen-when__icon" aria-hidden="true">{{icon "fridge-outline"}}</span>
+      <div>
+        <strong>Use up what you already have</strong>
+        <p class="gen-when__note">It's used first, kept off the shopping list, and saved to your Pantry. Skip this step if not.</p>
       </div>
-      <p class="field-hint">Search your pantry and items, or type a new one and press Enter. Anything you add is saved to your <a href="/pantry">Pantry</a> too.</p>
     </div>
 
-    <div class="field">
-      <span class="field-label">Using up <span class="text-muted" id="onhand-count"></span></span>
-      <ul class="onhand-list" id="onhand-list" aria-live="polite"></ul>
-      <p class="field-hint" id="onhand-empty">Nothing added yet.</p>
+    <div class="onhand-add">
+      <select class="field-input onhand-add__name" id="onhand-name"></select>
+      <input class="field-input onhand-add__qty" id="onhand-qty" type="number" inputmode="decimal"
+             min="0.01" step="any" value="1" aria-label="Quantity">
+      {{template "unitSelect" dict "name" "" "id" "onhand-unit" "current" "each" "class" "onhand-add__unit"}}
+      <button type="button" class="btn btn-primary onhand-add__btn" id="onhand-add">{{icon "plus"}} Add</button>
     </div>
+
+    <div class="slot-toolbar">
+      <button type="button" class="btn btn-secondary btn-sm" id="onhand-all" hidden>{{icon "fridge-outline"}} Add everything in my pantry</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="onhand-clear" hidden>{{icon "close"}} Clear list</button>
+    </div>
+
+    <ul class="onhand-list" id="onhand-list" aria-live="polite"></ul>
+    <p class="field-hint" id="onhand-empty">Nothing listed yet. <span id="onhand-count"></span></p>
 
     <div class="field">
       <label class="toggle-wrap">
@@ -191,7 +167,7 @@
         <span class="toggle-track"></span>
         <span class="toggle-label">Replace my pantry with this list</span>
       </label>
-      <p class="field-hint">Deletes everything in your <a href="/pantry">Pantry</a> first, so old stock doesn't linger. Leave off to add to it.</p>
+      <p class="field-hint">Clears old stock from your <a href="/pantry">Pantry</a> first. Leave off to add to it.</p>
     </div>
     <template id="onhand-unit-tpl">{{template "unitSelect" dict "name" "on_hand_unit" "current" "each" "class" "onhand-row__unit"}}</template>
     <template id="onhand-icon-minus">{{icon "minus"}}</template>
@@ -206,15 +182,26 @@
     </div>
 
     <div id="must-include-step-4" tabindex="-1" hidden>
-    <p class="text-muted">Nothing has been sent yet. This is what "{{if .Data.HasLLM}}Generate plan{{else}}Build plan{{end}}" will do.</p>
-    <div class="gen-when" id="must-include-mix" aria-live="polite" hidden>
-      <span class="gen-when__icon" aria-hidden="true">{{icon "chef-hat"}}</span>
+    <div class="gen-when" id="must-include-mix" aria-live="polite">
+      <span class="gen-when__icon" aria-hidden="true">{{icon "check-all"}}</span>
       <div>
-        <strong id="must-include-mix-text"></strong>
+        <strong id="must-include-mix-text">Nothing has been sent yet - here's what "{{if .Data.HasLLM}}Generate plan{{else}}Build plan{{end}}" will do.</strong>
         <p class="gen-when__note" id="must-include-mix-note" hidden></p>
       </div>
     </div>
     <input type="hidden" name="saved_meals" id="must-include-saved" value="">
+
+    <div class="field"{{if not .Data.HasLLM}} hidden{{end}}>
+      <label class="field-label" for="must-include-novelty">For the meals you didn't ask for</label>
+      <input class="novelty-range" id="must-include-novelty" name="novelty" type="range"
+             min="0" max="100" step="10" value="50" aria-describedby="must-include-novelty-hint">
+      <div class="novelty-scale" aria-hidden="true">
+        <span>Stick to what I know</span>
+        <span>Try something new</span>
+      </div>
+      <p class="field-hint" id="must-include-novelty-hint" aria-live="polite"></p>
+    </div>
+
     <dl class="gen-review" id="must-include-summary"></dl>
 
     <div class="field"{{if not .Data.HasLLM}} hidden{{end}}>
@@ -250,6 +237,7 @@
     var list = document.getElementById('must-include-list');
     var empty = document.getElementById('must-include-empty');
     var selectedRow = document.getElementById('must-include-selected');
+    var askCount = document.getElementById('ask-count');
     var canOwn = {{if .CanOwn}}true{{else}}false{{end}};
     var asks = [];     // ask rows: {recipeId, title, slots{}, every, note, remember}
     var selected = {}; // recipe id -> its ask row, for the picker's marks
@@ -275,7 +263,6 @@
         // Leaving the fridge step with an ingredient still typed in the add
         // row: count it rather than silently dropping it.
         if (step === 3 && n === 4 && (addName.value || '').trim()) addFromInputs();
-        if (step === 2) importLinks();
         // Nothing ticked on the calendar: there is nothing to plan.
         if (step === 1 && n > 1 && pickedCount() === 0) {
             slotCount.textContent = 'Tick at least one meal to plan.';
@@ -566,6 +553,8 @@
         setNovelty(noveltyEl.value);
         try { localStorage.setItem(NOVELTY_KEY, noveltyEl.value); } catch (e) { /* private mode */ }
     });
+    // The slider sits on the review step now: re-roll the mix it shows.
+    noveltyEl.addEventListener('change', function () { if (step === 4 && hasLLM) loadMix(); });
 
     // ── Step 3: how many saved recipes, how many new dishes ──────────────
     // The slider is rolled on the server when the review opens (GET
@@ -576,6 +565,7 @@
     var mixText = document.getElementById('must-include-mix-text');
     var mixNote = document.getElementById('must-include-mix-note');
     var savedInput = document.getElementById('must-include-saved');
+    var mixDefault = mixText.textContent;
     var mixSeq = 0;
 
     function count(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
@@ -605,7 +595,8 @@
 
     function loadMix() {
         var seq = ++mixSeq;
-        mixEl.hidden = true;
+        mixText.textContent = mixDefault;
+        mixNote.hidden = true;
         savedInput.value = '';
         var ids = Object.keys(selected);
         var asked = textEl.value.split('\n').filter(function (l) { return l.trim(); }).length;
@@ -701,11 +692,25 @@
         sel.value = unit;
     }
 
+    var onhandAll = document.getElementById('onhand-all');
+    var onhandClear = document.getElementById('onhand-clear');
     function refreshState() {
         var n = Object.keys(rows).length;
-        emptyEl.hidden = n > 0;
-        countEl.textContent = n ? '(' + n + ')' : '';
+        emptyEl.hidden = false;
+        emptyEl.firstChild.textContent = n ? count(n, 'item', 'items') + ' to use up. ' : 'Nothing listed yet. ';
+        countEl.textContent = '';
+        onhandClear.hidden = n === 0;
+        onhandAll.hidden = !Object.keys(known).some(function (k) { return known[k].stocked && !rows[k]; });
     }
+    onhandClear.addEventListener('click', function () { Object.keys(rows).forEach(removeRow); });
+    // Everything the Pantry says is in stock, at its pantry amount.
+    onhandAll.addEventListener('click', function () {
+        Object.keys(known).forEach(function (k) {
+            var it = known[k];
+            if (it.stocked && !rows[k]) addRow(it.name, it.quantity || 1, it.unit || 'each');
+        });
+        refreshState();
+    });
 
     function removeRow(key) {
         if (rows[key]) rows[key].remove();
@@ -875,6 +880,7 @@
             if (other.length) groups.push({ id: 2, label: 'Other items you buy', choices: other });
             nameChoices.clearStore();
             nameChoices.setChoices(groups, 'value', 'label', true);
+            refreshState();
             return;
         }
         // choices.js failed to load: a plain <select> still posts the pick.
@@ -913,6 +919,8 @@
     // ── Reuse an earlier request ─────────────────────────────────────────
     var reuseField = document.getElementById('must-include-reuse-field');
     var reuseSel = document.getElementById('must-include-reuse');
+    var reuseBtn = document.getElementById('must-include-reuse-btn');
+    reuseBtn.addEventListener('click', function () { reuseField.hidden = !reuseField.hidden; });
     var reusable = {}; // plan id -> request, as GET /plan/requests returned it
 
     function clearRequest() {
@@ -942,7 +950,9 @@
             if (a.recipe_id && (req.recipes || []).some(function (rc) { return rc.id === a.recipe_id && rc.missing; })) a.recipe_id = 0;
             addAsk(a);
         });
-        textEl.value = lines.join('\n');
+        lines.join('\n').split('\n').forEach(function (line) {
+            if (line.trim()) addAsk({ title: line.trim() });
+        });
         renderSelected();
         renderList(lastRows);
         (req.on_hand || []).forEach(function (it) { addRow(it.name, it.quantity, it.unit); });
@@ -955,7 +965,7 @@
         if (reusable[req.plan_id]) return;
         reusable[req.plan_id] = req;
         reuseSel.appendChild(new Option(req.week_label + ': ' + req.summary, String(req.plan_id)));
-        reuseField.hidden = false;
+        reuseBtn.hidden = false;
     }
 
     function loadReusable(preselect) {
@@ -963,6 +973,7 @@
         reuseSel.length = 1; // keep "Start fresh"
         reuseSel.value = '';
         reuseField.hidden = true;
+        reuseBtn.hidden = true;
         fetch('/plan/requests', { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (d) {
@@ -982,6 +993,7 @@
             .then(function (req) {
                 if (!req) return;
                 reuseSel.value = String(req.plan_id);
+                reuseField.hidden = false;
                 applyRequest(req);
             })
             .catch(function () {});
@@ -1013,46 +1025,35 @@
         if (kind === 'ok') setTimeout(function () { li.remove(); }, 4000);
     }
 
-    function dropLine(url) {
-        textEl.value = textEl.value.split('\n').filter(function (l) { return l.trim() !== url; }).join('\n');
-    }
-
-    function importLinks() {
-        textEl.value.split('\n').forEach(function (line) {
-            var url = line.trim();
-            if (!URL_RE.test(url) || importing[url]) return;
-            importing[url] = true;
-            importStatus(url, 'Importing ' + url + '…', 'busy');
-            var tok = document.getElementById('csrf-token');
-            fetch('/plan/recipe-new', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': tok ? tok.value : '' },
-                body: 'q=' + encodeURIComponent(url),
+    function importLink(url) {
+        if (importing[url]) return;
+        importing[url] = true;
+        importStatus(url, 'Importing ' + url + '…', 'busy');
+        var tok = document.getElementById('csrf-token');
+        fetch('/plan/recipe-new', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': tok ? tok.value : '' },
+            body: 'q=' + encodeURIComponent(url),
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                delete importing[url];
+                if (!d || !d.ok) {
+                    importStatus(url, (d && d.error) || 'Couldn\'t import ' + url, 'error');
+                    return;
+                }
+                addAsk({ recipe_id: d.recipe_id, title: d.title || url });
+                renderSelected();
+                renderList(lastRows);
+                importStatus(url, (d.note === 'imported' ? 'Imported ' : 'Added ') + (d.title || url) +
+                    (d.note && d.note !== 'imported' ? ' (' + d.note + ')' : ''), 'ok');
+                if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
             })
-                .then(function (r) { return r.json(); })
-                .then(function (d) {
-                    delete importing[url];
-                    if (!d || !d.ok) {
-                        importStatus(url, (d && d.error) || 'Couldn\'t import ' + url, 'error');
-                        return;
-                    }
-                    addAsk({ recipe_id: d.recipe_id, title: d.title || url });
-                    renderSelected();
-                    renderList(lastRows);
-                    dropLine(url);
-                    importStatus(url, (d.note === 'imported' ? 'Imported ' : 'Added ') + (d.title || url) +
-                        (d.note && d.note !== 'imported' ? ' (' + d.note + ')' : ''), 'ok');
-                    if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
-                })
-                .catch(function () {
-                    delete importing[url];
-                    importStatus(url, 'Couldn\'t reach the server to import ' + url, 'error');
-                });
-        });
+            .catch(function () {
+                delete importing[url];
+                importStatus(url, 'Couldn\'t reach the server to import ' + url, 'error');
+            });
     }
-    // After the paste has landed in the box, and when leaving it.
-    textEl.addEventListener('paste', function () { setTimeout(importLinks, 0); });
-    textEl.addEventListener('blur', importLinks);
 
     // ── Ask rows ─────────────────────────────────────────────────────────
     function askSlotList(a) { return SLOTS.filter(function (sl) { return a.slots[sl]; }); }
@@ -1132,6 +1133,10 @@
 
     function renderSelected() {
         selectedRow.innerHTML = '';
+        var everyWeek = asks.filter(function (a) { return a.remember; }).length;
+        askCount.textContent = asks.length
+            ? count(asks.length, 'meal', 'meals') + ' asked for' + (everyWeek ? ' · ' + everyWeek + ' every week' : '')
+            : 'Nothing added yet - the plan decides every meal.';
         asks.forEach(function (a) {
             var li = document.createElement('li');
             li.className = 'ask-row';
@@ -1215,18 +1220,41 @@
         });
     }
 
-    var askAddTitle = document.getElementById('ask-add-title');
-    function addNamedAsk() {
-        var t = askAddTitle.value.trim();
-        if (!t) { askAddTitle.focus(); return; }
-        addAsk({ title: t });
-        askAddTitle.value = '';
+    // The one box: Add (or Enter) imports a link, picks the recipe whose
+    // title is exactly what was typed (or the only match), or asks for the
+    // typed name as a meal.
+    function addFromSearch() {
+        var t = q.value.trim();
+        if (!t) { browsing = true; renderList(lastRows); q.focus(); return; }
+        if (URL_RE.test(t)) {
+            importLink(t);
+        } else {
+            var exact = lastRows.filter(function (rc) { return rc.title.toLowerCase() === t.toLowerCase(); });
+            var hit = exact[0] || (lastRows.length === 1 ? lastRows[0] : null);
+            addAsk(hit ? { recipe_id: hit.id, title: hit.title } : { title: t });
+        }
+        q.value = '';
+        loadRecipes('');
         renderSelected();
         if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
     }
-    document.getElementById('ask-add-btn').addEventListener('click', addNamedAsk);
-    askAddTitle.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); addNamedAsk(); }
+    document.getElementById('ask-add-btn').addEventListener('click', addFromSearch);
+    q.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); addFromSearch(); }
+    });
+    // A pasted link imports straight away.
+    q.addEventListener('paste', function () {
+        setTimeout(function () { if (URL_RE.test(q.value.trim())) addFromSearch(); }, 0);
+    });
+
+    // The recipe list stays out of the way until it's wanted: while typing,
+    // or after "Browse my recipes".
+    var browsing = false;
+    var browseBtn = document.getElementById('ask-browse');
+    browseBtn.addEventListener('click', function () {
+        browsing = !browsing;
+        browseBtn.setAttribute('aria-pressed', browsing ? 'true' : 'false');
+        renderList(lastRows);
     });
 
     // The household's "every week" rules arrive with the preview, once per
@@ -1244,7 +1272,9 @@
     function renderList(rows) {
         lastRows = rows;
         list.innerHTML = '';
-        empty.hidden = rows.length > 0;
+        var typing = q.value.trim() !== '' && !URL_RE.test(q.value.trim());
+        list.hidden = !(browsing || typing) || rows.length === 0;
+        empty.hidden = !typing || rows.length > 0;
         rows.forEach(function (rc) {
             var li = document.createElement('li');
             li.className = 'recipe-picker__row';

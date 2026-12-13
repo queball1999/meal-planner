@@ -168,9 +168,6 @@ func AddLeftoverMeal(ctx context.Context, store db.Store, p LeftoverParams) (*Le
 	if extra < 0 {
 		extra = 0
 	}
-	if err := store.ExtendMealCooked(ctx, src.ID, extra); err != nil {
-		return nil, fmt.Errorf("cook extra: %w", err)
-	}
 
 	// "Leftover" in the title is how the rest of the app recognises one
 	// (db.IsLeftoverTitle).
@@ -189,6 +186,13 @@ func AddLeftoverMeal(ctx context.Context, store db.Store, p LeftoverParams) (*Le
 	}
 	if err := store.UpdateMealLeftover(ctx, meal.ID, true, &src.ID); err != nil {
 		return nil, fmt.Errorf("link leftover: %w", err)
+	}
+
+	// The source cooks enough to cover it: ReconcileLeftovers grows it by
+	// what it is short (extra), and shrinks it back if this slot is later
+	// cleared - unlike baking the extra into its baseline.
+	if _, err := ReconcileLeftovers(ctx, store, p.PlanID); err != nil {
+		return nil, fmt.Errorf("cook extra: %w", err)
 	}
 
 	steps, _ := json.Marshal([]string{"Reheat the " + src.Title + " left over from " + dayName(src.Day) + "."})

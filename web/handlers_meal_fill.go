@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -209,6 +210,9 @@ func (s *Server) handleMealFill(w http.ResponseWriter, r *http.Request) {
 			Date:            date,
 			Slot:            slot,
 			Portions:        portions,
+			// A batch bigger than the day needs is cooked whole when
+			// leftovers are welcome: the rest is there for a later slot.
+			KeepYield: slot != "breakfast" && leftoversWelcome(ctx, s.store, hh.ID),
 		})
 		if err != nil {
 			log.Printf("meal fill %s %s: %v", date, slot, err)
@@ -254,6 +258,10 @@ func validSlot(slot string) bool {
 func mealFillMessage(res *plan.MaterializeResult, slot, date string) string {
 	base := fmt.Sprintf("%s added to %s %s, scaled to %d servings. The shopping list is updating.",
 		res.Title, dayLabel(date), slot, res.Servings)
+	if spare := res.Cooked - res.Servings; spare > 0 {
+		base = fmt.Sprintf("%s added to %s %s. The recipe makes %d, so %d %s spare - pick \"leftovers\" for a later lunch or dinner to eat %s. The shopping list is updating.",
+			res.Title, dayLabel(date), slot, res.Cooked, spare, pluralize(spare, "portion is", "portions are"), pluralize(spare, "it", "them"))
+	}
 	if len(res.Unquantified) == 0 {
 		return base
 	}
@@ -268,4 +276,10 @@ func pluralize(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// leftoversWelcome is the household's "fine eating leftovers" preference.
+func leftoversWelcome(ctx context.Context, store db.Store, householdID int64) bool {
+	prefs, err := store.GetPreferences(ctx, householdID)
+	return err == nil && prefs != nil && prefs.LeftoverTolerance
 }

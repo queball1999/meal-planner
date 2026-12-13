@@ -38,7 +38,8 @@
 
 /* Three widths, chosen by the caller (see partials/modal_open.html):
    dialog 32rem for a confirmation, form 44rem for a multi-field form,
-   large 52rem for a data display or a form that needs the room. */
+   large 52rem for a data display or a form that needs the room. Wider on
+   desktop (below). */
 .modal-dialog {
   width: 100%;
   max-width: 32rem;
@@ -54,6 +55,14 @@
 
 .modal-dialog.modal-form { max-width: 44rem; }
 .modal-dialog.modal-lg   { max-width: 52rem; }
+
+/* Desktop has the room: every width steps up so forms stop feeling cramped
+   (36 / 52 / 64rem). Phones keep the full-width sheet below. */
+@media (min-width: 1100px) {
+  .modal-dialog            { max-width: 36rem; }
+  .modal-dialog.modal-form { max-width: 52rem; }
+  .modal-dialog.modal-lg   { max-width: 64rem; }
+}
 
 .modal-dialog__header {
   display: flex;

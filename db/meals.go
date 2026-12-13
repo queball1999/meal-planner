@@ -419,3 +419,39 @@ func (s *store) ExtendMealCooked(ctx context.Context, mealID int64, extra int) e
 	}
 	return tx.Commit()
 }
+
+// SetMealCooked makes a meal cook exactly cooked portions, scaling its
+// ingredients to match from the baseline (base_quantity covers
+// base_cooked_portions). Unlike ExtendMealCooked the baseline is left alone,
+// so a later call can bring it back down - plan.ReconcileLeftovers sets it to
+// what the meal's own eaters plus its leftover meals need, every time the
+// plan changes.
+func (s *store) SetMealCooked(ctx context.Context, mealID int64, cooked int) error {
+	if cooked < 1 {
+		cooked = 1
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var baseCooked int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT CASE WHEN base_cooked_portions > 0 THEN base_cooked_portions ELSE cooked_portions END FROM meals WHERE id = ?`,
+		mealID).Scan(&baseCooked); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE meals SET cooked_portions = ? WHERE id = ?`, cooked, mealID); err != nil {
+		return err
+	}
+	if baseCooked > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE meal_ingredients
+			SET quantity = ROUND(base_quantity * ?, 3)
+			WHERE meal_id = ? AND base_quantity > 0`, float64(cooked)/float64(baseCooked), mealID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

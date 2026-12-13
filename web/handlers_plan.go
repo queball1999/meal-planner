@@ -35,6 +35,14 @@ type calendarSlot struct {
 	// AskSave puts "Save to your recipes?" on the thumbs-up: the meal isn't
 	// in Recipes and the household's setting is db.SaveAIRecipesAsk.
 	AskSave bool
+	// Leftovers, for the card: Cooked is the portions it makes; Spare the
+	// ones nobody is down to eat yet (plan.SpareLeftovers); Feeds the slots
+	// eating its leftovers ("Tue lunch"); From the meal a leftovers card eats
+	// ("Mon dinner").
+	Cooked int
+	Spare  int
+	Feeds  []string
+	From   string
 	// Status is "cooking" | "eating_out" | "skipped" (db.Meal.Status) - the
 	// meal-card icons. Meaningless when IsEmpty.
 	Status string
@@ -483,6 +491,17 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Who eats whose leftovers, for the cards' leftover notes.
+	byID := make(map[int64]*db.Meal, len(meals))
+	deps := map[int64][]*db.Meal{}
+	for _, m := range meals {
+		byID[m.ID] = m
+		if m.IsLeftover && m.LeftoverSourceMealID != nil {
+			deps[*m.LeftoverSourceMealID] = append(deps[*m.LeftoverSourceMealID], m)
+		}
+	}
+	slotLabel := func(m *db.Meal) string { return weekdayShort(m.Day) + " " + m.Slot }
+
 	// Build a map keyed by "date|slot" for fast calendar lookup.
 	mealMap := make(map[string]calendarSlot, len(meals))
 	for _, m := range meals {
@@ -505,7 +524,22 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 			IsLeftover: m.IsLeftover,
 			Status:     m.Status,
 			AskSave:    askSave && m.CatalogRecipeID == nil && !m.IsLeftover,
+			Cooked:     m.CookedPortions,
 		}
+		cell := mealMap[key]
+		if m.IsLeftover {
+			if m.LeftoverSourceMealID != nil {
+				if src := byID[*m.LeftoverSourceMealID]; src != nil {
+					cell.From = slotLabel(src)
+				}
+			}
+		} else {
+			cell.Spare = plan.SpareLeftovers(m, deps[m.ID])
+			for _, d := range deps[m.ID] {
+				cell.Feeds = append(cell.Feeds, slotLabel(d))
+			}
+		}
+		mealMap[key] = cell
 	}
 
 	// Load per-day overrides: who is eating and whether the day is cooked.
@@ -1111,6 +1145,9 @@ func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *
 	s.repriceInBackground(res.PlanID, hh, false)
 
 	msg := fmt.Sprintf("Planned %d %s from your saved recipes.", res.Filled, pluralize(res.Filled, "meal", "meals"))
+	if res.Leftovers > 0 {
+		msg += fmt.Sprintf(" %d of them %s leftovers from a bigger batch cooked the day before.", res.Leftovers, pluralize(res.Leftovers, "is", "are"))
+	}
 	if res.Kept > 0 {
 		msg += fmt.Sprintf(" Kept %d you already had.", res.Kept)
 	}
@@ -1992,6 +2029,12 @@ func guestNote(guests int, slots []string) string {
 // from scratch. Anything that can change *what* the plan contains (a
 // regenerate, a meal swap) must pass false.
 func (s *Server) repriceInBackground(planID int64, hh *db.Household, quantityOnly bool) {
+	// Every plan change comes through here, and the cooking behind each
+	// leftover meal has to match before the list is worked out from it.
+	// Synchronous: the page the change redirects to shows these numbers.
+	if _, err := plan.ReconcileLeftovers(context.Background(), s.store, planID); err != nil {
+		log.Printf("reconcile leftovers for plan %d: %v", planID, err)
+	}
 	// A full reprice needs price sources; without them the chain-less
 	// rescale is the most that can be done, and it still keeps the list in
 	// line with the meals.
@@ -2235,4 +2278,12 @@ func (s *Server) handlePlanGenerateStatus(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	job.Subscribe(w)
+}
+
+// weekdayShort is "Mon" for a YYYY-MM-DD, or the input when it isn't one.
+func weekdayShort(date string) string {
+	if d, err := time.Parse("2006-01-02", date); err == nil {
+		return d.Format("Mon")
+	}
+	return date
 }

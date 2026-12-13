@@ -160,7 +160,15 @@ type recipesPageData struct {
 	FilterSrc string
 	Filtered  bool
 	Page      Pagination
+	// View is "cards" (the default) or "list"; CardsURL/ListURL switch it
+	// and keep the filters.
+	View     string
+	CardsURL string
+	ListURL  string
 }
+
+// recipesViewCookie remembers the Recipes page's cards/list choice.
+const recipesViewCookie = "goeat_recipes_view"
 
 func (s *Server) handleRecipesPage(w http.ResponseWriter, r *http.Request) {
 	hh := middleware.HouseholdFromCtx(r)
@@ -184,7 +192,28 @@ func (s *Server) handleRecipesPage(w http.ResponseWriter, r *http.Request) {
 
 	list, page := paginate(r, list)
 
+	// ?view= switches and is remembered; otherwise the remembered choice,
+	// else cards.
+	view := r.URL.Query().Get("view")
+	if view == "cards" || view == "list" {
+		http.SetCookie(w, &http.Cookie{Name: recipesViewCookie, Value: view, Path: "/recipes",
+			MaxAge: 365 * 24 * 3600, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil})
+	} else if c, err := r.Cookie(recipesViewCookie); err == nil && (c.Value == "list" || c.Value == "cards") {
+		view = c.Value
+	} else {
+		view = "cards"
+	}
+	viewURL := func(v string) string {
+		qs := r.URL.Query()
+		qs.Set("view", v)
+		qs.Del("page")
+		return "/recipes?" + qs.Encode()
+	}
+
 	s.render(w, r, "recipes", recipesPageData{
+		View:      view,
+		CardsURL:  viewURL("cards"),
+		ListURL:   viewURL("list"),
 		Recipes:   list,
 		Page:      page,
 		FilterQ:   q,
