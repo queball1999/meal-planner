@@ -173,6 +173,7 @@ func templateFuncs() template.FuncMap {
 		// pill "source"|"unit"|"category" <value> -> the badge modifier that
 		// gives that value its color. See web/pills.go.
 		"pill":       pillClass,
+		"add":        func(a, b int) int { return a + b },
 		"storeLogo":  StoreLogoURL,
 		"aiLogo":     aiProviderLogo,
 		"ctxCookies": storeContextCookies,

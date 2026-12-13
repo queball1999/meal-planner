@@ -9,6 +9,13 @@
     </div>
     <div class="page-header__actions">
         <a href="/scan" class="btn btn-ghost">{{icon "barcode"}} Scan barcode</a>
+        {{if .Data.Total}}
+        <form method="POST" action="/pantry/purge" style="display:inline"
+              data-confirm="Delete all {{.Data.Total}} pantry {{if eq .Data.Total 1}}item{{else}}items{{end}}? This cannot be undone." data-confirm-title="Delete all pantry items" data-confirm-label="Delete all" data-confirm-danger>
+            {{.CSRFField}}
+            <button type="submit" class="btn btn-ghost" data-requires="edit">{{icon "broom"}} Delete all</button>
+        </form>
+        {{end}}
         <button type="button" class="btn btn-primary" data-modal-open="add-pantry">
             {{icon "plus"}} Add item
         </button>
@@ -34,10 +41,23 @@
 
 
 {{if .Data.Items}}
+{{/* Bulk actions: the row checkboxes belong to this form via form="..."
+     because each row's own delete is a form too, and forms can't nest. */}}
+<form method="POST" action="/pantry/bulk" id="pantry-bulk-form" class="bulk-bar" hidden
+      data-confirm="Delete the selected pantry items?" data-confirm-title="Delete pantry items" data-confirm-label="Delete" data-confirm-danger>
+    {{.CSRFField}}
+    <input type="hidden" name="action" value="delete">
+    <span class="bulk-bar__count" id="pantry-bulk-count" aria-live="polite"></span>
+    <button type="button" class="btn btn-ghost btn-sm" id="pantry-bulk-clear">Clear</button>
+    <button type="submit" class="btn btn-danger btn-sm">{{icon "delete"}} Delete selected</button>
+</form>
 <div class="card">
     <table class="data-table" aria-label="Pantry items">
         <thead>
             <tr>
+                <th class="data-table__check">
+                    <input type="checkbox" id="pantry-select-all" aria-label="Select every pantry item on this page">
+                </th>
                 <th class="data-table__grow">Ingredient</th>
                 <th>Quantity</th>
                 <th>Unit</th>
@@ -48,6 +68,10 @@
         <tbody id="pantry-rows">
             {{range .Data.Items}}
             <tr>
+                <td data-label="Select" class="data-table__check">
+                    <input type="checkbox" name="ids" value="{{.ID}}" form="pantry-bulk-form"
+                           data-pantry-select aria-label="Select {{.Name}}">
+                </td>
                 <td data-label="Ingredient" class="data-table__grow">
                     <span class="pantry-row__name">
                         <img class="pantry-thumb" src="{{.ImageURL}}" alt="" width="28" height="28" loading="lazy">
@@ -90,15 +114,40 @@
     </table>
     {{template "pagination" .Data.Page}}
 </div>
+<script nonce="{{cspNonce}}">
+(function () {
+    var form = document.getElementById('pantry-bulk-form');
+    var all = document.getElementById('pantry-select-all');
+    var countEl = document.getElementById('pantry-bulk-count');
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('[data-pantry-select]'));
+    if (!form || !all) return;
+
+    function refresh() {
+        var n = boxes.filter(function (b) { return b.checked; }).length;
+        form.hidden = n === 0;
+        all.checked = n > 0 && n === boxes.length;
+        all.indeterminate = n > 0 && n < boxes.length;
+        var what = n === 1 ? '1 item' : n + ' items';
+        countEl.textContent = what + ' selected';
+        form.setAttribute('data-confirm', 'Delete ' + what + ' from the pantry? This cannot be undone.');
+    }
+    function setAll(on) { boxes.forEach(function (b) { b.checked = on; }); refresh(); }
+
+    all.addEventListener('change', function () { setAll(all.checked); });
+    boxes.forEach(function (b) { b.addEventListener('change', refresh); });
+    document.getElementById('pantry-bulk-clear').addEventListener('click', function () { setAll(false); });
+    refresh(); // back/forward can restore ticked boxes
+})();
+</script>
 {{else if .Data.Filtered}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "search"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-search"}}</div>
     <h2 class="skeleton-card__title">No items match "{{.Data.FilterQ}}"</h2>
     <p class="skeleton-card__body"><a href="/pantry">Clear filter</a> to see all pantry items.</p>
 </div>
 {{else}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "fridge-outline"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-pantry"}}</div>
     <h2 class="skeleton-card__title">Pantry is empty</h2>
     <p class="skeleton-card__body">
         Add ingredients you have on hand. When you shop, items from the

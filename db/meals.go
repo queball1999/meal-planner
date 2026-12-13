@@ -31,7 +31,7 @@ func (s *store) ListMealsByPlan(ctx context.Context, planID int64) ([]*Meal, err
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, plan_id, day, slot, title, effort, servings, cooked_portions,
 		       base_servings, base_cooked_portions,
-		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status
+		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status, catalog_recipe_id
 		FROM meals WHERE plan_id = ?
 		ORDER BY day, CASE slot WHEN 'breakfast' THEN 0 WHEN 'lunch' THEN 1 ELSE 2 END`,
 		planID)
@@ -64,7 +64,7 @@ func (s *store) ListMealsByHouseholdRange(ctx context.Context, householdID int64
 		SELECT m.id, m.plan_id, m.day, m.slot, m.title, m.effort, m.servings,
 		       m.cooked_portions, m.base_servings, m.base_cooked_portions,
 		       m.is_leftover, m.leftover_source_meal_id,
-		       m.locked, m.ai_run_id, m.status
+		       m.locked, m.ai_run_id, m.status, m.catalog_recipe_id
 		FROM meals m
 		JOIN plans p ON p.id = m.plan_id
 		WHERE p.household_id = ? AND p.canceled = 0 AND m.day >= ? AND m.day <= ?
@@ -108,7 +108,7 @@ func (s *store) ListMealsByCatalogRecipe(ctx context.Context, recipeID int64, fr
 		SELECT m.id, m.plan_id, m.day, m.slot, m.title, m.effort, m.servings,
 		       m.cooked_portions, m.base_servings, m.base_cooked_portions,
 		       m.is_leftover, m.leftover_source_meal_id,
-		       m.locked, m.ai_run_id, m.status
+		       m.locked, m.ai_run_id, m.status, m.catalog_recipe_id
 		FROM meals m
 		JOIN plans p ON p.id = m.plan_id
 		JOIN catalog_recipes cr ON cr.id = m.catalog_recipe_id
@@ -174,7 +174,7 @@ func (s *store) getMealByID(ctx context.Context, mealID int64) (*Meal, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, plan_id, day, slot, title, effort, servings, cooked_portions,
 		       base_servings, base_cooked_portions,
-		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status
+		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status, catalog_recipe_id
 		FROM meals WHERE id = ?`, mealID)
 	return scanMealRow(row)
 }
@@ -205,7 +205,7 @@ func scanMeal(sc scanner) (*Meal, error) {
 		&m.Servings, &m.CookedPortions,
 		&m.BaseServings, &m.BaseCookedPortions,
 		&isLeftover, &m.LeftoverSourceMealID,
-		&locked, &m.AIRunID, &m.Status,
+		&locked, &m.AIRunID, &m.Status, &m.CatalogRecipeID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -226,7 +226,7 @@ func scanMealRow(row *sql.Row) (*Meal, error) {
 		&m.Servings, &m.CookedPortions,
 		&m.BaseServings, &m.BaseCookedPortions,
 		&isLeftover, &m.LeftoverSourceMealID,
-		&locked, &m.AIRunID, &m.Status,
+		&locked, &m.AIRunID, &m.Status, &m.CatalogRecipeID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -81,6 +81,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	mux.Handle("GET /preferences", view(http.HandlerFunc(s.handlePreferencesPage)))
 	mux.Handle("POST /preferences", own(http.HandlerFunc(s.handlePreferences)))
+	mux.Handle("POST /preferences/standing/add", own(http.HandlerFunc(s.handleStandingAskAdd)))
+	mux.Handle("POST /preferences/standing/delete", own(http.HandlerFunc(s.handleStandingAskDelete)))
 	mux.Handle("POST /preferences/members", own(http.HandlerFunc(s.handleMemberCreate)))
 	mux.Handle("POST /preferences/members/{id}", own(http.HandlerFunc(s.handleMemberUpdate)))
 	mux.Handle("POST /preferences/members/{id}/delete", own(http.HandlerFunc(s.handleMemberDelete)))
@@ -145,6 +147,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	mux.Handle("GET /pantry", view(http.HandlerFunc(s.handlePantryPage)))
 	mux.Handle("POST /pantry", edit(http.HandlerFunc(s.handlePantryAdd)))
+	mux.Handle("POST /pantry/bulk", edit(http.HandlerFunc(s.handlePantryBulk)))
+	mux.Handle("POST /pantry/purge", edit(http.HandlerFunc(s.handlePantryPurge)))
 
 	// Items catalog - literal routes before /pantry/{id} wildcards (§8.2)
 	mux.Handle("GET /pantry/items", view(http.HandlerFunc(s.handleItemsPage)))
@@ -167,6 +171,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("GET /meals/{id}", view(http.HandlerFunc(s.handleMealDetail)))
 	mux.Handle("GET /meals/{id}/card", view(http.HandlerFunc(s.handleMealCard)))
 	mux.Handle("POST /meals/{id}/feedback", edit(http.HandlerFunc(s.handleMealFeedback)))
+	mux.Handle("POST /meals/{id}/save-recipe", edit(http.HandlerFunc(s.handleMealSaveRecipe)))
 	mux.Handle("POST /meals/{id}/lock", edit(http.HandlerFunc(s.handleMealLock)))
 	mux.Handle("GET /meals/{id}/status-impact", view(http.HandlerFunc(s.handleMealStatusImpact)))
 	mux.Handle("POST /meals/{id}/status", edit(http.HandlerFunc(s.handleMealStatus)))

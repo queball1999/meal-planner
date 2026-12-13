@@ -25,14 +25,19 @@ var validEfforts = map[string]bool{
 // original 21-meal check) - a mid-week generation that asked the LLM for only
 // the remaining days passes just those here instead.
 func Validate(gp GeneratedPlan, profile *PreferenceProfile, days []string) error {
-	wantDays := validDays
-	if len(days) > 0 {
-		wantDays = make(map[string]bool, len(days))
-		for _, d := range days {
-			wantDays[strings.ToLower(d)] = true
+	if len(days) == 0 {
+		days = make([]string, 0, len(validDays))
+		for d := range validDays {
+			days = append(days, d)
 		}
 	}
-	wantMeals := len(wantDays) * len(validSlots)
+	return ValidateTargets(gp, profile, FullTargets(days))
+}
+
+// ValidateTargets is Validate for exactly the slots in want: every one must
+// be present, and no meal may land in a slot outside it.
+func ValidateTargets(gp GeneratedPlan, profile *PreferenceProfile, want Targets) error {
+	wantMeals := want.Count()
 	if len(gp.Meals) != wantMeals {
 		return fmt.Errorf("plan has %d meals, want %d", len(gp.Meals), wantMeals)
 	}
@@ -50,11 +55,14 @@ func Validate(gp GeneratedPlan, profile *PreferenceProfile, days []string) error
 		if !validDays[day] {
 			return fmt.Errorf("meal %d: invalid day %q", i, m.Day)
 		}
-		if !wantDays[day] {
+		if len(want[day]) == 0 {
 			return fmt.Errorf("meal %d (%s %s): day not in the requested range", i, day, slot)
 		}
 		if !validSlots[slot] {
 			return fmt.Errorf("meal %d: invalid slot %q", i, m.Slot)
+		}
+		if !want[day][slot] {
+			return fmt.Errorf("meal %d (%s %s): that meal wasn't asked for", i, day, slot)
 		}
 		if !validEfforts[effort] {
 			return fmt.Errorf("meal %d: invalid effort %q", i, m.Effort)
@@ -117,8 +125,8 @@ func Validate(gp GeneratedPlan, profile *PreferenceProfile, days []string) error
 	}
 
 	// Ensure every requested day×slot combination is present.
-	for day := range wantDays {
-		for slot := range validSlots {
+	for day, slots := range want {
+		for slot := range slots {
 			if !seen[day+"|"+slot] {
 				return fmt.Errorf("missing meal for %s %s", day, slot)
 			}

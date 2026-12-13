@@ -71,10 +71,10 @@
         </button>
         <div class="popover" id="plan-menu" data-popover-panel hidden>
             <div class="popover__list">
-                {{if and .Data.HasLLM (not .Data.ReadOnly)}}
+                {{if not .Data.ReadOnly}}
                 {{/* Wired in chat.js: the correction runs as a turn in the assistant
                      panel, so it is only offered where that panel exists. */}}
-                {{if and $.CanEdit (ne .Data.Status "generating")}}
+                {{if and .Data.HasLLM $.CanEdit (ne .Data.Status "generating")}}
                 <button type="button" class="popover__item" data-correct-plan="{{.Data.PlanID}}"
                         title="Check this plan for empty slots and leftovers that don't add up, and fix them">
                     {{icon "check"}} Correct meal plan
@@ -179,7 +179,7 @@
         <article class="meal-card meal-card--{{$slot}}{{if $cell.Locked}} meal-card--locked{{end}}{{if and (not $cell.IsEmpty) $cell.Status (ne $cell.Status "cooking")}} meal-card--off{{end}}" data-meal-id="{{$cell.MealID}}"
                  {{if not $.Data.ReadOnly}}data-drop-date="{{$day.Date}}" data-drop-slot="{{$slot}}"
                  {{if and (not $cell.IsEmpty) (not $cell.Locked)}}draggable="true" data-drag-meal="{{$cell.MealID}}" data-title="{{$cell.Title}}"{{end}}{{end}}>
-            <span class="meal-card__slot">{{titleCase $slot}}</span>
+            <span class="meal-card__slot slot--{{$slot}}">{{icon (print "slot-" $slot)}}{{titleCase $slot}}</span>
             {{if $cell.IsEmpty}}
             <span class="meal-card__empty">No meal</span>
             {{if not $.Data.ReadOnly}}
@@ -204,7 +204,7 @@
             </div>
             {{if not $.Data.ReadOnly}}
             <div class="meal-card__actions">
-                <form method="POST" action="/meals/{{$cell.MealID}}/feedback">
+                <form method="POST" action="/meals/{{$cell.MealID}}/feedback"{{if $cell.AskSave}} data-save-ask="{{$cell.Title}}"{{end}}>
                     {{$.CSRFField}}<input type="hidden" name="rating" value="1">
                     <button type="submit" class="btn-icon" title="Like this meal" aria-label="Like {{$cell.Title}}">{{icon "thumb-up"}}</button>
                 </form>
@@ -1121,7 +1121,7 @@
 
 {{else}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "chef-hat"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-plan"}}</div>
     <h2 class="skeleton-card__title">No meal plan for {{.Data.WeekNavTitle}}</h2>
     {{if not .Data.CanPlanWeek}}
     <p class="skeleton-card__body">Nothing was planned for this week, and a week that has ended can't be planned now.</p>
@@ -1136,23 +1136,21 @@
     {{/* The viewed week, named outright - never "" here, so the week on
          screen is the week that gets planned whatever day it is. */}}
     <div class="skeleton-card__actions">
-        {{if .Data.HasLLM}}
         <button type="button" class="btn btn-primary" data-modal-open="must-include-modal" data-week="{{.Data.ViewedWeek}}" data-mid-week="{{.Data.ViewedMidWeek}}">
-            {{icon "chef-hat"}} Generate a plan
+            {{icon "chef-hat"}} {{if .Data.HasLLM}}Generate a plan{{else}}Plan from my recipes{{end}}
         </button>
-        {{end}}
         <form method="POST" action="/plan/manual">
             {{.CSRFField}}<input type="hidden" name="week" value="{{.Data.ViewedWeek}}">
-            <button type="submit" class="btn {{if .Data.HasLLM}}btn-secondary{{else}}btn-primary{{end}}">{{icon "pencil"}} Plan it myself</button>
+            <button type="submit" class="btn btn-secondary">{{icon "pencil"}} Plan it myself</button>
         </form>
     </div>
     {{if not .Data.HasLLM}}
-    <p class="form-section__desc">Configure an LLM provider in <code>.env</code> to have the AI plan it for you.</p>
+    <p class="form-section__desc">No AI provider is set up, so "Plan from my recipes" fills the meals you pick from your saved recipes. Add one in Settings to have the AI write new dishes too.</p>
     {{end}}
     {{end}}
 </div>
 {{end}}
 
 {{end}}{{/* end tab branch */}}
-{{if .Data.HasLLM}}{{template "partials/must_include_modal.html" .}}{{end}}
+{{template "partials/must_include_modal.html" .}}
 {{end}}

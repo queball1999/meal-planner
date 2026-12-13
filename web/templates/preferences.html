@@ -196,6 +196,83 @@
         <p class="field-hint">When enabled, the planner can batch-cook one meal and reuse it.</p>
     </section>
 
+    <!-- ── Every-week rules ──────────────────────────────────────────── -->
+    <section class="card form-section" aria-labelledby="standing-heading">
+        <h2 class="form-section__title" id="standing-heading">
+            {{icon "pin"}} Every week
+        </h2>
+        <p class="form-section__desc">
+            Meals every plan should include, like eggs for every breakfast.
+            They're filled in on the generate dialog each week (tick
+            "Remember every week" there to add one).
+        </p>
+        {{if .Data.StandingAsks}}
+        <ul class="ask-list">
+            {{range .Data.StandingAsks}}
+            <li class="ask-row">
+                <div class="ask-row__head">
+                    <span class="ask-row__icon">{{if .RecipeID}}{{icon "book"}}{{else}}{{icon "note"}}{{end}}</span>
+                    <strong class="ask-row__title">{{.Title}}</strong>
+                    <span class="text-muted">{{.Where}}</span>
+                    {{if $.CanOwn}}
+                    <button type="submit" class="chip__remove ask-row__remove" formaction="/preferences/standing/delete" formnovalidate
+                            name="i" value="{{.Index}}" aria-label="Remove {{.Title}}">×</button>
+                    {{end}}
+                </div>
+                {{if .Note}}<p class="field-hint">{{.Note}}</p>{{end}}
+            </li>
+            {{end}}
+        </ul>
+        {{else}}
+        <p class="field-hint">No weekly rules yet.</p>
+        {{end}}
+        {{if .CanOwn}}
+        <div class="field-row" style="margin-top:var(--sp-3);flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="flex:1;min-width:10rem">
+                <label class="field-label" for="standing_title">Meal</label>
+                <input class="field-input" id="standing_title" name="standing_title" type="text" maxlength="120" placeholder="e.g. Eggs">
+            </div>
+            <div class="field">
+                <span class="field-label">For</span>
+                <span class="ask-row__slots">
+                    <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="breakfast"> Breakfast</label>
+                    <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="lunch"> Lunch</label>
+                    <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="dinner"> Dinner</label>
+                </span>
+            </div>
+            <div class="field">
+                <label class="checkbox-label"><input type="checkbox" name="standing_every" value="1" checked> Every day</label>
+            </div>
+            <div class="field" style="flex:1;min-width:10rem">
+                <label class="field-label" for="standing_note">Note (optional)</label>
+                <input class="field-input" id="standing_note" name="standing_note" type="text" maxlength="300" placeholder="e.g. scrambled, with toast">
+            </div>
+            <div class="field field--action">
+                <button type="submit" class="btn btn-secondary" formaction="/preferences/standing/add" formnovalidate>{{icon "plus"}} Add rule</button>
+            </div>
+        </div>
+        {{end}}
+    </section>
+
+    <!-- ── New dishes → Recipes ───────────────────────────────────────── -->
+    <section class="card form-section" aria-labelledby="save-ai-heading">
+        <h2 class="form-section__title" id="save-ai-heading">
+            {{icon "book"}} New dishes from the planner
+        </h2>
+        <p class="form-section__desc">
+            Whether a dish the AI invents for a plan is kept in your
+            <a href="/recipes">Recipes</a>. Meals made from recipes you already
+            saved are unaffected.
+        </p>
+        <label class="field-label" for="save_ai_recipes">Save new dishes to Recipes</label>
+        <select class="field-input" id="save_ai_recipes" name="save_ai_recipes">
+            <option value="ask"    {{if eq .Data.SaveAIRecipes "ask"}}selected{{end}}>Ask when we give one a thumbs-up</option>
+            <option value="always" {{if eq .Data.SaveAIRecipes "always"}}selected{{end}}>Always save them</option>
+            <option value="never"  {{if eq .Data.SaveAIRecipes "never"}}selected{{end}}>Never save them</option>
+        </select>
+        <p class="field-hint">You can always save one from its meal page with "Save to recipes".</p>
+    </section>
+
     <!-- ── Units ──────────────────────────────────────────────────────── -->
     <section class="card form-section" aria-labelledby="units-heading">
         <h2 class="form-section__title" id="units-heading">

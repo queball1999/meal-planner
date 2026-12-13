@@ -206,7 +206,8 @@ func replaceMeal(ctx context.Context, store db.Store, householdID int64, meals [
 	// came from (SyncRecipeMeals). Non-fatal, and unlinked if it cannot be
 	// filed - following the old recipe would be worse than following none.
 	var link *int64
-	if recipeID, _, rerr := ensureGeneratedRecipe(ctx, store, householdID, gm); rerr != nil {
+	saveNew := saveAIRecipesMode(ctx, store, householdID, nil) == db.SaveAIRecipesAlways
+	if recipeID, rerr := linkGeneratedRecipe(ctx, store, householdID, gm, saveNew); rerr != nil {
 		log.Printf("repair: save recipe %q to catalog: %v", gm.Title, rerr)
 	} else if recipeID != 0 {
 		link = &recipeID

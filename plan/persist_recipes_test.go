@@ -4,13 +4,32 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"goeat/db"
 )
 
-// Every generated meal is filed in the recipe catalog, so a plan is not the
-// only place a week's cooking survives.
+// setSaveAIRecipes changes only the save_ai_recipes preference.
+func setSaveAIRecipes(t *testing.T, store db.Store, hhID int64, mode string) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := store.GetPreferences(ctx, hhID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertPreferences(ctx, db.UpsertPreferencesParams{
+		HouseholdID: hhID, DietTags: p.DietTags, Cuisines: p.Cuisines, Dislikes: p.Dislikes,
+		LeftoverTolerance: p.LeftoverTolerance, UnitSystem: p.UnitSystem, SaveAIRecipes: mode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With "always save", every generated meal is filed in the recipe catalog,
+// so a plan is not the only place a week's cooking survives.
 func TestGenerateSavesRecipesToCatalog(t *testing.T) {
 	ctx := context.Background()
 	store, hhID := newGenerateTestStore(t)
+	setSaveAIRecipes(t, store, hhID, db.SaveAIRecipesAlways)
 
 	if _, err := generateTestWeek(ctx, store, &fakeGenerator{titlePrefix: "Plan"}, hhID, nil, nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
@@ -61,6 +80,7 @@ func TestGenerateSavesRecipesToCatalog(t *testing.T) {
 func TestGenerateDoesNotDuplicateRecipeTitles(t *testing.T) {
 	ctx := context.Background()
 	store, hhID := newGenerateTestStore(t)
+	setSaveAIRecipes(t, store, hhID, db.SaveAIRecipesAlways)
 
 	if _, err := generateTestWeek(ctx, store, &fakeGenerator{titlePrefix: "Plan"}, hhID, nil, nil, nil); err != nil {
 		t.Fatalf("first generate: %v", err)
@@ -115,5 +135,41 @@ func TestGenerateLinksIngredientsWithoutAPricer(t *testing.T) {
 	}
 	if len(seen) != 1 {
 		t.Errorf("one ingredient name produced %d catalog items, want 1", len(seen))
+	}
+}
+
+// The default ("ask") files nothing: Recipes only gets what the household
+// chooses to keep. A meal whose title is already a saved recipe is still
+// linked to it, so edits to that recipe reach the plan.
+func TestGenerateAskModeSavesNothingButLinksExisting(t *testing.T) {
+	ctx := context.Background()
+	store, hhID := newGenerateTestStore(t)
+
+	kept, err := store.CreateCatalogRecipe(ctx, db.CreateCatalogRecipeParams{
+		HouseholdID: hhID, Title: "Plan monday dinner", SourceKind: "manual", Servings: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planID, err := generateTestWeek(ctx, store, &fakeGenerator{titlePrefix: "Plan"}, hhID, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	recipes, _ := store.ListCatalogRecipes(ctx, hhID)
+	if len(recipes) != 1 {
+		t.Fatalf("catalog has %d recipes after an ask-mode generate, want only the 1 saved before", len(recipes))
+	}
+	meals, _ := store.ListMealsByPlan(ctx, planID)
+	linked := 0
+	for _, m := range meals {
+		if m.CatalogRecipeID != nil {
+			linked++
+			if *m.CatalogRecipeID != kept.ID || !strings.EqualFold(m.Title, kept.Title) {
+				t.Errorf("meal %q linked to recipe %d, want only %q linked to %d", m.Title, *m.CatalogRecipeID, kept.Title, kept.ID)
+			}
+		}
+	}
+	if linked != 1 {
+		t.Errorf("%d meals linked to a recipe, want 1", linked)
 	}
 }

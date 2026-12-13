@@ -2,8 +2,10 @@ package web
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -26,6 +28,9 @@ type pantryPageData struct {
 	FilterQ  string
 	Filtered bool
 	Page     Pagination
+	// Total is every pantry row in the household, filter or not - what
+	// "Delete all" deletes.
+	Total int
 }
 
 func (s *Server) handlePantryPage(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +42,11 @@ func (s *Server) handlePantryPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	items, _ := s.store.FilterPantryItems(ctx, hh.ID, q)
+	total := len(items)
+	if q != "" {
+		all, _ := s.store.ListPantryItems(ctx, hh.ID)
+		total = len(all)
+	}
 	items, page := paginate(r, items)
 
 	// One catalog read for the whole page rather than a lookup per row.
@@ -60,7 +70,7 @@ func (s *Server) handlePantryPage(w http.ResponseWriter, r *http.Request) {
 		rows[i] = pantryRow{PantryItem: pi, ImageURL: itemImageURL(linked)}
 	}
 
-	s.render(w, r, "pantry", pantryPageData{Items: rows, FilterQ: q, Filtered: q != "", Page: page})
+	s.render(w, r, "pantry", pantryPageData{Items: rows, FilterQ: q, Filtered: q != "", Page: page, Total: total})
 }
 
 func (s *Server) handlePantryAdd(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +179,76 @@ func (s *Server) handlePantryDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.DeletePantryItem(r.Context(), id)
 	http.Redirect(w, r, "/pantry", http.StatusSeeOther)
+}
+
+// handlePantryBulk deletes the pantry rows ticked on the Pantry page. Each id
+// is checked against the active household (HouseholdOwns); one that isn't
+// ours is skipped, not an error, so a stale tab can't fail the whole batch.
+//
+//	POST /pantry/bulk  {action=delete, ids...}
+func (s *Server) handlePantryBulk(w http.ResponseWriter, r *http.Request) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	back := pantryReturnURL(r)
+	if err := r.ParseForm(); err != nil || r.FormValue("action") != "delete" {
+		s.setNotify(w, NotifyDanger, "That isn't something that can be done to pantry items.")
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	ctx := r.Context()
+	deleted := 0
+	for _, idStr := range r.Form["ids"] {
+		id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+		if err != nil {
+			continue
+		}
+		if ok, err := s.store.HouseholdOwns(ctx, hh.ID, db.ResPantryItem, id); err != nil || !ok {
+			continue
+		}
+		if err := s.store.DeletePantryItem(ctx, id); err != nil {
+			log.Printf("pantry bulk delete: item %d: %v", id, err)
+			continue
+		}
+		deleted++
+	}
+	if deleted == 0 {
+		s.setNotify(w, NotifyWarning, "No pantry items were deleted.")
+	} else {
+		s.setNotify(w, NotifySuccess, fmt.Sprintf("Deleted %d pantry %s.", deleted, pluralize(deleted, "item", "items")))
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// handlePantryPurge empties the household's pantry, for starting the week's
+// stock count over.
+//
+//	POST /pantry/purge
+func (s *Server) handlePantryPurge(w http.ResponseWriter, r *http.Request) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	if err := s.store.DeleteAllPantryItemsForHousehold(r.Context(), hh.ID); err != nil {
+		log.Printf("pantry purge household=%d: %v", hh.ID, err)
+		s.setNotify(w, NotifyDanger, "Couldn't empty the pantry. Try again.")
+	} else {
+		s.setNotify(w, NotifySuccess, "Pantry emptied.")
+	}
+	http.Redirect(w, r, "/pantry", http.StatusSeeOther)
+}
+
+// pantryReturnURL sends a bulk action back to the filtered page it came from
+// (same rule as recipesReturnURL).
+func pantryReturnURL(r *http.Request) string {
+	ref, err := url.Parse(r.Referer())
+	if err != nil || ref.Path != "/pantry" || ref.RawQuery == "" {
+		return "/pantry"
+	}
+	return "/pantry?" + ref.RawQuery
 }
 
 // handlePantryStock is called from the shopping list when a user wants to move

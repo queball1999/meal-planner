@@ -85,6 +85,7 @@ type Store interface {
 
 	// UpsertPreferences replaces the household's preferences row (insert or replace).
 	UpsertPreferences(ctx context.Context, p UpsertPreferencesParams) error
+	SetStandingAsks(ctx context.Context, householdID int64, asks []MealAsk) error
 
 	// GetPreferences returns the household's preferences, or a zero-value struct
 	// with defaults when no row exists yet.

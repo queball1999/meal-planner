@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -57,7 +58,7 @@ func (s *Server) maybeAutoGeneratePlanAt(ctx context.Context, wallClock time.Tim
 	s.autoPlanCheckedAt = wallClock
 	s.autoPlanMu.Unlock()
 
-	if s.cfg.AutoPlanHour < 0 || s.llmGen() == nil {
+	if s.cfg.AutoPlanHour < 0 {
 		return
 	}
 	households, err := s.store.ListHouseholds(ctx)
@@ -103,6 +104,21 @@ func (s *Server) maybeAutoGenerateFor(ctx context.Context, hh *db.Household, wal
 	}
 	if s.jobs.Get(hh.ID) != nil {
 		return // a generation is already in flight
+	}
+
+	if s.llmGen() == nil {
+		// No AI provider: the week is filled from saved recipes instead
+		// (plan.FillFromRecipes), as the generate dialog does.
+		res, err := plan.FillFromRecipes(ctx, s.store, hh.ID, weekStart, weekStart, nil, nil)
+		if err != nil {
+			if !errors.Is(err, plan.ErrNoRecipes) {
+				log.Printf("auto-plan: fill household %d week of %s: %v", hh.ID, targetWeekStart, err)
+			}
+			return
+		}
+		log.Printf("auto-plan: filled %d meals from saved recipes for household %d, week of %s", res.Filled, hh.ID, targetWeekStart)
+		s.repriceInBackground(res.PlanID, hh, false)
+		return
 	}
 
 	log.Printf("auto-plan: starting scheduled generation for household %d, week of %s", hh.ID, targetWeekStart)

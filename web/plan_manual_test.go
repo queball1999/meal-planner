@@ -150,8 +150,9 @@ func TestPlanEmptyStateOffersManual(t *testing.T) {
 			t.Errorf("empty plan page missing %q", want)
 		}
 	}
-	if strings.Contains(out, `data-modal-open="must-include-modal"`) {
-		t.Error("the AI generate button was offered with no LLM configured")
+	// No LLM: the same dialog plans from saved recipes.
+	if !strings.Contains(out, `Plan from my recipes`) {
+		t.Error("no LLM, but no \"Plan from my recipes\" button")
 	}
 
 	data.HasLLM = true

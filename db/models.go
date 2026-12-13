@@ -157,7 +157,41 @@ type Preferences struct {
 	// UnitSystem drives shopping-list display of weight/volume quantities:
 	// "as-is" (default, no conversion) | "metric" | "imperial".
 	UnitSystem string
-	UpdatedAt  time.Time
+	// SaveAIRecipes is one of the SaveAIRecipes* values (00044): whether a
+	// dish plan generation invents is filed in Recipes.
+	SaveAIRecipes string
+	// StandingAsks are the "every week" meal rules (00045).
+	StandingAsks []MealAsk
+	UpdatedAt    time.Time
+}
+
+// MealAsk is one meal the household asked for in the generate dialog, with
+// where it goes and anything the planner should know about it: a saved
+// recipe (RecipeID) or just a name ("Eggs"), the slots it belongs in (empty:
+// any), whether it goes in every one of those slots across the planned days
+// or just once, and a free-text note ("scrambled, with toast").
+type MealAsk struct {
+	RecipeID int64    `json:"recipe_id,omitempty"`
+	Title    string   `json:"title"`
+	Note     string   `json:"note,omitempty"`
+	Slots    []string `json:"slots,omitempty"`
+	EveryDay bool     `json:"every_day,omitempty"`
+}
+
+// What happens to a dish plan generation invents (preferences.save_ai_recipes).
+const (
+	SaveAIRecipesAlways = "always" // filed in Recipes as it is generated
+	SaveAIRecipesAsk    = "ask"    // not filed; a thumbs-up offers to save it
+	SaveAIRecipesNever  = "never"  // not filed, never asked
+)
+
+// NormalizeSaveAIRecipes maps anything unknown or empty to the default.
+func NormalizeSaveAIRecipes(v string) string {
+	switch v {
+	case SaveAIRecipesAlways, SaveAIRecipesNever:
+		return v
+	}
+	return SaveAIRecipesAsk
 }
 
 // MealSlotHint holds the free-text description and LLM parse for one meal slot (§4.1).
@@ -211,6 +245,7 @@ type UpsertPreferencesParams struct {
 	Dislikes          []string
 	LeftoverTolerance bool
 	UnitSystem        string // "as-is" | "metric" | "imperial"
+	SaveAIRecipes     string // SaveAIRecipes*; "" means SaveAIRecipesAsk
 }
 
 // UpsertMealSlotHintParams bundles inputs for saving a free-text slot hint.
@@ -370,6 +405,24 @@ type PlanRequest struct {
 	// review step said would come from saved recipes. nil rolls it at
 	// generation instead.
 	SavedMeals *int `json:"saved_meals,omitempty"`
+	// SaveRecipes overrides the household's save_ai_recipes setting for
+	// this one plan (db.SaveAIRecipes*); "" uses the setting.
+	SaveRecipes string `json:"save_recipes,omitempty"`
+	// Slots is what the dialog's calendar step ticked: the only meals this
+	// generation fills. Every other meal of the week's current plan is kept
+	// as it is. Empty (auto-plan, requests saved before the calendar) means
+	// every slot from the first planned day on.
+	Slots []PlanSlot `json:"slots,omitempty"`
+	// Asks are the picked recipes and named meals with their slots and
+	// notes (the dialog's ask rows); Recipes and Text are still filled for
+	// older readers.
+	Asks []MealAsk `json:"asks,omitempty"`
+}
+
+// PlanSlot is one meal slot of a plan: a date and breakfast|lunch|dinner.
+type PlanSlot struct {
+	Date string `json:"date"` // YYYY-MM-DD
+	Slot string `json:"slot"`
 }
 
 // PlanRequestRecipe is a saved recipe picked on the generate dialog. The title
@@ -390,7 +443,7 @@ type PlanRequestOnHand struct {
 // Empty reports whether the household asked for nothing in particular.
 func (r *PlanRequest) Empty() bool {
 	return r == nil || (len(r.Recipes) == 0 && strings.TrimSpace(r.Text) == "" &&
-		len(r.OnHand) == 0 && len(r.OnHandOther) == 0)
+		len(r.OnHand) == 0 && len(r.OnHandOther) == 0 && len(r.Asks) == 0)
 }
 
 // StoredPlanRequest is a plan's saved request with the week it was for.
@@ -426,6 +479,9 @@ type Meal struct {
 	// the meal-card icons on the Plan page. A non-cooking meal's ingredients
 	// are excluded from the shopping list (ListIngredientsByPlan).
 	Status string
+	// CatalogRecipeID is the saved recipe the meal was made from or filed
+	// as (00043); nil for a meal that isn't in the household's Recipes.
+	CatalogRecipeID *int64
 }
 
 // MealRecipe holds steps for one meal (§5.2, §10.1).

@@ -122,6 +122,17 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 	weekEnd := weekStart.AddDate(0, 0, 6)
 	days := daysFrom(weekStart, fromDate)
 
+	// The calendar step's ticked slots, when it sent any: only those are
+	// planned, and every other meal of the week's current plan is kept.
+	var targets Targets
+	if req != nil && len(req.Slots) > 0 {
+		targets = TargetsFromSlots(weekStart, req.Slots)
+		if targets.Count() == 0 {
+			return 0, fmt.Errorf("no meals in that week were picked to plan")
+		}
+		days = targets.Days(weekStart)
+	}
+
 	// Saved recipes versus new dishes, for the meals nobody asked for by name.
 	// A meal the household picked goes in whatever the slider says, so it is
 	// neither offered again nor counted; with every slot spoken for there is
@@ -133,10 +144,46 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		}
 	}
 	// Read before CreatePlan below makes this generation the week's plan.
-	eaten, eatenTitles := mealsBefore(ctx, store, householdID, weekStart, fromDate)
+	var kept []*db.Meal
+	var eaten []string
+	var eatenTitles map[string]bool
+	if targets != nil {
+		kept, eaten, eatenTitles = keptMeals(ctx, store, householdID, weekStart, targets)
+	} else {
+		eaten, eatenTitles = mealsBefore(ctx, store, householdID, weekStart, fromDate)
+	}
+	want := targets
+	if want == nil {
+		want = FullTargets(days)
+	}
+
+	// Saved recipes asked for at every one of their slots are placed by code
+	// (PinAsks); the model only sees them as already decided.
+	var pins []Pin
+	if req != nil && len(req.Asks) > 0 {
+		pins, want = PinAsks(weekStart, want, req.Asks)
+		if len(pins) > 0 {
+			targets = want
+			eaten = append(eaten, pinLines(pins)...)
+		}
+	}
+	if len(pins) > 0 && want.Count() == 0 {
+		// Every ticked slot is spoken for: nothing to ask a model.
+		j.EmitStatus("Saving your meals and recipes…")
+		res, err := FillFromRecipes(ctx, store, householdID, weekStart, fromDate, req, nil)
+		if err != nil {
+			return 0, err
+		}
+		if pricer != nil {
+			go priceInBackground(store, gen, res.PlanID, hh, profile, stores, pricer)
+		} else if _, lerr := pricing.EnsureShoppingList(ctx, store, res.PlanID, hh); lerr != nil {
+			log.Printf("plan: shopping list for plan %d: %v", res.PlanID, lerr)
+		}
+		return res.PlanID, nil
+	}
 
 	var mix *RecipeMix
-	if free := len(days)*len(validSlots) - len(requested); free > 0 {
+	if free := want.Count() - len(requested); free > 0 {
 		saved, err := usableRecipes(ctx, store, householdID, profile, picked)
 		if err != nil {
 			log.Printf("plan: list saved recipes for household %d: %v", householdID, err)
@@ -159,7 +206,7 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		}
 	}
 
-	sysPmt, userPmt := BuildPrompt(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten)
+	sysPmt, userPmt := BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, targets)
 
 	plan, err := store.CreatePlan(ctx, db.CreatePlanParams{
 		HouseholdID: householdID,
@@ -208,11 +255,14 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		profile:     profile,
 		stores:      stores,
 		weekStart:   weekStart,
-		days:        days,
+		want:        want,
+		kept:        kept,
+		pins:        pins,
 		planID:      plan.ID,
 		pricer:      pricer,
 		gc:          &genToolCtx{store: store, householdID: householdID, profile: profile, checker: checker},
 		loop:        newGenLoop(sysPmt, userPmt, llm.PlanMaxTokens(gen)),
+		saveNew:     saveAIRecipesMode(ctx, store, householdID, req) == db.SaveAIRecipesAlways,
 	}
 	return st.run(ctx, gen, j)
 }
@@ -280,11 +330,21 @@ type genState struct {
 	profile     *PreferenceProfile
 	stores      []*db.GroceryStore
 	weekStart   time.Time
-	days        []string
-	planID      int64
-	pricer      Pricer
-	gc          *genToolCtx
-	loop        *genLoop
+	// want is exactly the slots the model must return (ValidateTargets).
+	want Targets
+	// kept is the week's current meals outside want, copied onto the new
+	// plan once it is saved (copyMeals).
+	kept []*db.Meal
+	// pins are slots decided by code (PinAsks), written after the model's.
+	pins   []Pin
+	planID int64
+	pricer Pricer
+	gc     *genToolCtx
+	loop   *genLoop
+	// saveNew is whether a dish the model invents is filed in Recipes
+	// (db.SaveAIRecipesAlways); otherwise it is only linked to a saved
+	// recipe that already has its title.
+	saveNew bool
 }
 
 // TruncatedError is returned by generation when the model's reply hit its
@@ -370,7 +430,7 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 		return planID, fmt.Errorf("validate plan: %w", err)
 	}
 
-	if err := Validate(gp, st.profile, st.days); err != nil {
+	if err := ValidateTargets(gp, st.profile, st.want); err != nil {
 		_ = store.UpdatePlanStatus(ctx, planID, "error")
 		return planID, fmt.Errorf("validate plan: %w", err)
 	}
@@ -387,7 +447,7 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 	}
 
 	j.EmitStatus("Saving your meals and recipes…")
-	if err := persistPlan(ctx, store, st.householdID, planID, aiRunID, st.weekStart, gp); err != nil {
+	if err := persistPlan(ctx, store, st.householdID, planID, aiRunID, st.weekStart, gp, st.saveNew); err != nil {
 		_ = store.UpdatePlanStatus(ctx, planID, "error")
 		return planID, fmt.Errorf("persist plan: %w", err)
 	}
@@ -398,10 +458,20 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 	// explicit portion total from the moment the plan exists, and changing who
 	// is eating rescales that day's meals.
 	seedPlanDays(ctx, store, planID, st.weekStart, st.hh.HouseholdSize, st.profile.Members)
+	if len(st.pins) > 0 {
+		materializePins(ctx, store, st.householdID, planID, st.pins, float64(st.profile.TotalPortions(st.hh.HouseholdSize)))
+	}
 
 	// Mark leftover slots based on cooked-portions surplus (§5.6).
 	if err := PlanLeftovers(ctx, store, planID, st.profile.LeftoverTolerance); err != nil {
 		log.Printf("plan: leftover planning failed: %v", err)
+	}
+
+	// The slots the calendar step left unticked keep what they had. After
+	// PlanLeftovers, which would otherwise re-read their leftover links.
+	if len(st.kept) > 0 {
+		j.EmitStatus("Keeping the meals you didn't replan…")
+		copyMeals(ctx, store, planID, st.kept)
 	}
 
 	j.EmitStatus("Finishing up…")
@@ -504,7 +574,7 @@ func itemHintFrom(ing GeneratedIngredient) catalog.ItemHint {
 // to live: buildPricer returns nil when no store chain is configured, so a
 // household with no stores never linked a single ingredient and every shopping
 // line stayed unmatched forever.
-func persistPlan(ctx context.Context, store db.Store, householdID, planID int64, aiRunID *int64, weekStart time.Time, gp GeneratedPlan) error {
+func persistPlan(ctx context.Context, store db.Store, householdID, planID int64, aiRunID *int64, weekStart time.Time, gp GeneratedPlan, saveNew bool) error {
 	for _, gm := range gp.Meals {
 		day, ok := DayInWeek(weekStart, gm.Day)
 		if !ok {
@@ -578,7 +648,7 @@ func persistPlan(ctx context.Context, store db.Store, householdID, planID int64,
 		// recipe that happens to share it.
 		recipeID := gm.RecipeID
 		if recipeID == 0 {
-			recipeID, _, err = ensureGeneratedRecipe(ctx, store, householdID, gm)
+			recipeID, err = linkGeneratedRecipe(ctx, store, householdID, gm, saveNew)
 			if err != nil {
 				log.Printf("plan: save recipe %q to catalog: %v", gm.Title, err)
 			}
@@ -590,6 +660,39 @@ func persistPlan(ctx context.Context, store db.Store, householdID, planID int64,
 		}
 	}
 	return nil
+}
+
+// saveAIRecipesMode is the household's db.SaveAIRecipes* setting, or the
+// generate dialog's one-plan override in req when it set one.
+func saveAIRecipesMode(ctx context.Context, store db.Store, householdID int64, req *db.PlanRequest) string {
+	if req != nil && req.SaveRecipes != "" {
+		return db.NormalizeSaveAIRecipes(req.SaveRecipes)
+	}
+	prefs, err := store.GetPreferences(ctx, householdID)
+	if err != nil || prefs == nil {
+		return db.SaveAIRecipesAsk
+	}
+	return db.NormalizeSaveAIRecipes(prefs.SaveAIRecipes)
+}
+
+// linkGeneratedRecipe is the catalog recipe a generated meal should follow.
+// With save it is ensureGeneratedRecipe (filed if new). Without, nothing is
+// written: the meal is linked to a saved recipe that already carries its
+// title, or to none (0) - a thumbs-up can save it later (SaveMealAsRecipe).
+func linkGeneratedRecipe(ctx context.Context, store db.Store, householdID int64, gm GeneratedMeal, save bool) (int64, error) {
+	if save {
+		id, _, err := ensureGeneratedRecipe(ctx, store, householdID, gm)
+		return id, err
+	}
+	title := strings.TrimSpace(gm.Title)
+	if title == "" || db.IsLeftoverTitle(title) {
+		return 0, nil
+	}
+	existing, err := store.GetCatalogRecipeByTitle(ctx, householdID, title)
+	if err != nil || existing == nil {
+		return 0, err
+	}
+	return existing.ID, nil
 }
 
 // ensureGeneratedRecipe files one generated meal in the household's recipe

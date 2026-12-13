@@ -91,13 +91,13 @@
 </div>
 {{else if .Data.Filtered}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "search"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-search"}}</div>
     <h2 class="skeleton-card__title">No items match</h2>
     <p class="skeleton-card__body"><a href="/pantry/items">Clear the filter</a> to see the whole catalog.</p>
 </div>
 {{else}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "tag"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-pantry"}}</div>
     <h2 class="skeleton-card__title">Catalog is empty</h2>
     <p class="skeleton-card__body">Add an item above, or generate a plan - ingredients auto-create items.</p>
 </div>

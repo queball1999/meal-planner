@@ -129,6 +129,14 @@ func storeNames(stores []*db.GroceryStore) (names []string, hasWarehouse bool) {
 // mid-week plan that already happened had ("monday dinner: Weeknight Chili"),
 // so the rest of the week does not serve it again; nil for a full week.
 func BuildPrompt(hh *db.Household, profile *PreferenceProfile, stores []*db.GroceryStore, weekStart, weekEnd time.Time, requested, onHand, days []string, mix *RecipeMix, eaten []string) (system, user string) {
+	return BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, nil)
+}
+
+// BuildPromptTargets is BuildPrompt for a plan that fills only some slots of
+// its days (the generate dialog's calendar step). targets nil, or every slot
+// of each day, is BuildPrompt exactly. eaten is then every meal of the week
+// the plan keeps as it is, not just the days before a mid-week start.
+func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*db.GroceryStore, weekStart, weekEnd time.Time, requested, onHand, days []string, mix *RecipeMix, eaten []string, targets Targets) (system, user string) {
 	var b strings.Builder
 
 	// Servings come from what the household eats, not from how many people it
@@ -152,7 +160,22 @@ func BuildPrompt(hh *db.Household, profile *PreferenceProfile, stores []*db.Groc
 	}
 	fmt.Fprintf(&b, "Weekly budget: $%.0f\n", float64(hh.WeeklyBudgetCents)/100)
 	fmt.Fprintf(&b, "Week: %s through %s\n", weekStart.Format("2006-01-02 (Monday)"), weekEnd.Format("2006-01-02 (Monday)"))
-	if len(days) > 0 && len(days) < 7 {
+	switch {
+	case targets != nil && !targets.Full():
+		// Only some meals: name each one. The system prompt's "21 meals"
+		// is overridden here, the same way the mid-week case does it.
+		fmt.Fprintf(&b, "\nThis plan covers ONLY the meals listed below - the household plans the rest itself or already has them. "+
+			"Return exactly %d meals total, one for each of these day/slot pairs and nothing else, not 21:\n", targets.Count())
+		for _, line := range targets.Lines(weekStart) {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+		if len(eaten) > 0 {
+			b.WriteString("\nMeals already on this week's plan, kept as they are - NEVER plan any of these again, under this title or a reworded one:\n")
+			for _, e := range eaten {
+				fmt.Fprintf(&b, "- %s\n", e)
+			}
+		}
+	case len(days) > 0 && len(days) < 7:
 		fmt.Fprintf(&b, "\nThis is a MID-WEEK plan: some days already happened, and the household only wants the rest. "+
 			"Only plan breakfast, lunch, and dinner for these %d day(s), in this exact order: %s. "+
 			"Do NOT include any other day - return exactly %d meals total (breakfast, lunch, dinner for each of these days), not 21.\n",
@@ -223,7 +246,7 @@ func BuildPrompt(hh *db.Household, profile *PreferenceProfile, stores []*db.Groc
 	// reproduced, not reinvented) or something they typed free-hand. These
 	// override soft preferences like cuisine/dislikes where they conflict.
 	if len(requested) > 0 {
-		b.WriteString("\nMeals the household specifically requested this week - make sure each one appears exactly once, assigned to whatever day/slot fits best, and takes priority over the soft preferences above where they conflict:\n")
+		b.WriteString("\nMeals the household specifically requested this week - make sure each one appears: exactly once unless its line says \"every\", in the slot its line names or wherever fits best if it names none. Follow any household's note on it. These take priority over the soft preferences above where they conflict:\n")
 		for _, rq := range requested {
 			fmt.Fprintf(&b, "- %s\n", rq)
 		}

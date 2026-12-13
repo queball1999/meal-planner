@@ -1872,9 +1872,9 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
     gap: var(--sp-1);
     min-height: 84px;
 }
-.meal-card--breakfast { border-left-color: #f59e0b; }
-.meal-card--lunch     { border-left-color: #10b981; }
-.meal-card--dinner    { border-left-color: #6366f1; }
+.meal-card--breakfast { border-left-color: var(--slot-breakfast-text); }
+.meal-card--lunch     { border-left-color: var(--slot-lunch-text); }
+.meal-card--dinner    { border-left-color: var(--slot-dinner-text); }
 .meal-card--empty { background: transparent; border-style: dashed; justify-content: flex-start; }
 /* Locked: an accent border, not an inset ring (§4.11). The left edge keeps
  * its meal-slot colour. */
@@ -1885,11 +1885,14 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
 }
 
 .meal-card__slot {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
     font-size: var(--text-lg);
     font-weight: var(--weight-bold);
     text-transform: uppercase;
     letter-spacing: .04em;
-    color: var(--text-muted);
+    color: var(--slot-text, var(--text-muted));
 }
 .meal-card__title {
     font-weight: var(--weight-semi);
@@ -3725,4 +3728,348 @@ img[data-lightbox]:focus-visible { outline: 2px solid var(--accent); outline-off
 }
 @media (max-width: 480px) {
     .move-meal__target { grid-template-columns: 1fr; }
+}
+
+/* ── Meal-slot identity ──────────────────────────────────────────────────
+   Breakfast / lunch / dinner each keep one tint (tokens.css --slot-*):
+   the generate calendar, the plan board's slot labels, the quick-select
+   buttons. State is always a fill, never an outline (no rings on rounded
+   shapes). */
+.slot--breakfast { --slot-bg: var(--slot-breakfast-bg); --slot-text: var(--slot-breakfast-text); }
+.slot--lunch     { --slot-bg: var(--slot-lunch-bg);     --slot-text: var(--slot-lunch-text); }
+.slot--dinner    { --slot-bg: var(--slot-dinner-bg);    --slot-text: var(--slot-dinner-text); }
+
+.slot-quick--breakfast .icon { color: var(--slot-breakfast-text); }
+.slot-quick--lunch .icon     { color: var(--slot-lunch-text); }
+.slot-quick--dinner .icon    { color: var(--slot-dinner-text); }
+
+/* ── Generate dialog, step 1: which meals ───────────────────────────────── */
+.slot-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-3);
+}
+
+.slot-picker {
+    display: grid;
+    gap: var(--sp-1);
+}
+
+.slot-picker__row {
+    display: grid;
+    grid-template-columns: 5.5rem repeat(3, minmax(0, 1fr));
+    gap: var(--sp-1);
+    align-items: stretch;
+}
+
+.slot-picker__row--past { opacity: 0.6; }
+
+.slot-picker__col,
+.slot-picker__day,
+.slot-cell {
+    border: none;
+    border-radius: var(--radius);
+    font: inherit;
+    cursor: pointer;
+}
+
+.slot-picker__col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-2);
+    background: transparent;
+    color: var(--slot-text);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semi);
+}
+
+.slot-picker__col:hover { background: var(--slot-bg); }
+
+.slot-picker__day {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding: var(--sp-1) var(--sp-2);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    line-height: 1.2;
+}
+
+.slot-picker__day span {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+}
+
+.slot-picker__day:hover { background: var(--bg); }
+.slot-picker__row--today .slot-picker__day strong { color: var(--accent-text); }
+
+.slot-cell {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 2.75rem;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    background: var(--bg);
+    color: var(--text-muted);
+    text-align: left;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.slot-cell .icon { flex: 0 0 auto; opacity: 0.45; }
+
+.slot-cell__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-xs);
+}
+
+.slot-cell:hover { background: var(--border); }
+
+.slot-cell.is-picked {
+    background: var(--slot-bg);
+    color: var(--slot-text);
+}
+
+.slot-cell.is-picked .icon { opacity: 1; }
+
+@media (max-width: 34rem) {
+    .slot-picker__row { grid-template-columns: 3.5rem repeat(3, minmax(0, 1fr)); }
+    .slot-picker__col span,
+    .slot-cell__text { display: none; }
+    .slot-cell { justify-content: center; }
+}
+
+/* ── Generate dialog, step 2: ask rows ────────────────────────────────────
+   One row per picked recipe or named meal: slot chips, every-day and
+   remember toggles, a note. Slot chips use the slot tints (fill, no ring). */
+/* ul.ask-list / ul.link-imports: outrank modal.css's
+   ".modal-dialog__body ul" indent. */
+ul.ask-list {
+    list-style: none;
+    margin: var(--sp-2) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--sp-2);
+}
+
+.ask-row {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius);
+    background: var(--bg);
+}
+
+.ask-row__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+}
+
+.ask-row__icon { color: var(--accent-text); display: inline-flex; }
+.ask-row__title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ask-row__every-week { display: inline-flex; align-items: center; gap: 2px; }
+.ask-row__remove { margin-left: auto; }
+
+.ask-row__opts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-4);
+}
+
+.ask-row__slots { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
+
+.ask-slot {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 2px var(--sp-2);
+    border: none;
+    border-radius: var(--radius-full);
+    background: var(--surface);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+}
+
+.ask-slot:hover { background: var(--border); }
+.ask-slot.is-picked { background: var(--slot-bg); color: var(--slot-text); }
+
+.ask-row__note { font-size: var(--text-sm); }
+
+.ask-add {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+}
+
+.ask-add .field-input { flex: 1 1 auto; }
+
+.toggle-wrap--sm .toggle-label { font-size: var(--text-sm); }
+
+/* Recipe links being imported from the generate dialog's typed box. */
+ul.link-imports { list-style: none; margin: var(--sp-1) 0 0; padding: 0; display: grid; gap: 2px; }
+.link-imports__row { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.link-imports__row--busy { color: var(--text-muted); }
+.link-imports__row--ok { color: var(--success); }
+.link-imports__row--error { color: var(--danger); }
+
+/* ── Empty-state illustrations (partials/illustrations.html) ─────────────
+   Every colour is a theme token, so dark themes recolour them for free. */
+.skeleton-card__illo {
+    display: flex;
+    justify-content: center;
+    margin-bottom: var(--sp-3);
+}
+
+.illo { width: 168px; height: 120px; max-width: 60vw; }
+.illo .i-bg        { fill: var(--accent-bg); }
+.illo .i-surface   { fill: var(--surface); }
+.illo .i-accent    { fill: var(--accent); }
+.illo .i-accent-dark { fill: var(--accent-hover); }
+.illo .i-muted     { fill: var(--border); }
+.illo .i-edge      { stroke: var(--border); stroke-width: 1.5; }
+.illo .i-b         { fill: var(--slot-breakfast-bg); }
+.illo .i-l         { fill: var(--slot-lunch-bg); }
+.illo .i-d         { fill: var(--slot-dinner-bg); }
+.illo .i-bt, .illo .i-bt-fill { fill: var(--slot-breakfast-text); }
+.illo .i-lt, .illo .i-lt-fill { fill: var(--slot-lunch-text); }
+.illo .i-dt, .illo .i-dt-fill { fill: var(--slot-dinner-text); }
+.illo .i-line, .illo .i-steam, .illo .i-weave, .illo .i-handle, .illo .i-check, .illo .i-ring {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.illo .i-line   { stroke: var(--text-muted); stroke-width: 3; }
+.illo .i-steam  { stroke: var(--text-muted); stroke-width: 2.5; opacity: .6; }
+.illo .i-weave  { stroke: var(--accent-hover); stroke-width: 3; }
+.illo .i-ring   { fill: var(--surface); stroke: var(--text-muted); stroke-width: 4; }
+.illo .i-handle { stroke: var(--text-muted); stroke-width: 7; }
+.illo .i-check  { stroke: var(--text-inverse); stroke-width: 6; }
+.illo .i-spark-b { fill: var(--slot-breakfast-text); }
+.illo .i-spark-l { fill: var(--slot-lunch-text); }
+.illo .i-spark-d { fill: var(--slot-dinner-text); }
+
+@media (prefers-reduced-motion: no-preference) {
+    .illo .i-steam { animation: illo-steam 2.4s ease-in-out infinite; }
+}
+@keyframes illo-steam {
+    0%, 100% { transform: translateY(0); opacity: .6; }
+    50%      { transform: translateY(-3px); opacity: .25; }
+}
+
+/* ── Recipes: image card grid ───────────────────────────────────────────── */
+.bulk-select-all { margin-bottom: var(--sp-2); }
+
+.recipe-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: var(--sp-4);
+}
+
+.recipe-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 2px 8px rgb(0 0 0 / 0.04);
+    overflow: hidden;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.recipe-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .recipe-card, .recipe-card:hover { transition: none; transform: none; }
+}
+
+.recipe-card__media {
+    display: block;
+    aspect-ratio: 16 / 10;
+    background: var(--bg);
+}
+
+.recipe-card__media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.recipe-card__placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+}
+
+.recipe-card__placeholder .icon { width: 3rem; height: 3rem; opacity: 0.7; }
+
+/* The checkbox sits on the photo; a filled chip behind it keeps it legible. */
+.recipe-card__check {
+    position: absolute;
+    top: var(--sp-2);
+    left: var(--sp-2);
+    z-index: 1;
+    display: inline-flex;
+    padding: 6px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    cursor: pointer;
+}
+
+.recipe-card__body {
+    flex: 1 1 auto;
+    display: grid;
+    align-content: start;
+    gap: var(--sp-1);
+    padding: var(--sp-3) var(--sp-3) 0;
+}
+
+.recipe-card__title {
+    font-weight: var(--weight-semi);
+    color: var(--text);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.recipe-card__title:hover { color: var(--accent-text); }
+
+.recipe-card__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-3);
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+}
+
+.recipe-card__meta .icon { width: 14px; height: 14px; }
+
+.recipe-card__tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+
+.recipe-card__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2);
 }

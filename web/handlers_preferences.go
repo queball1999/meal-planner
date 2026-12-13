@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"goeat/db"
@@ -35,7 +36,36 @@ type preferencesPageData struct {
 	DislikesCSV       string
 	LeftoverTolerance bool
 	UnitSystem        string // "as-is" | "metric" | "imperial"
+	SaveAIRecipes     string // db.SaveAIRecipes*
+	StandingAsks      []standingRow
 	HasLLM            bool
+}
+
+// standingRow is one "every week" rule as Preferences lists it.
+type standingRow struct {
+	Index int
+	db.MealAsk
+	Where string // "Every breakfast", "Dinner", "Any meal"
+}
+
+func standingRows(asks []db.MealAsk) []standingRow {
+	out := make([]standingRow, 0, len(asks))
+	for i, a := range asks {
+		where := "Any meal, once a week"
+		if len(a.Slots) > 0 {
+			labels := make([]string, len(a.Slots))
+			for j, sl := range a.Slots {
+				labels[j] = strings.ToLower(slotLabels[sl])
+			}
+			if a.EveryDay {
+				where = "Every " + strings.Join(labels, " and every ")
+			} else {
+				where = "Once a week, for " + strings.Join(labels, " or ")
+			}
+		}
+		out = append(out, standingRow{Index: i, MealAsk: a, Where: where})
+	}
+	return out
 }
 
 var dietTagDefs = []struct{ value, label string }{
@@ -90,6 +120,8 @@ func buildPreferencesPageData(prefs *db.Preferences, allergies []string, hints [
 		DislikesCSV:       strings.Join(prefs.Dislikes, ", "),
 		LeftoverTolerance: prefs.LeftoverTolerance,
 		UnitSystem:        prefs.UnitSystem,
+		SaveAIRecipes:     db.NormalizeSaveAIRecipes(prefs.SaveAIRecipes),
+		StandingAsks:      standingRows(prefs.StandingAsks),
 		HasLLM:            hasLLM,
 	}
 }
@@ -155,6 +187,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		Dislikes:          dislikes,
 		LeftoverTolerance: leftover,
 		UnitSystem:        unitSystem,
+		SaveAIRecipes:     db.NormalizeSaveAIRecipes(r.FormValue("save_ai_recipes")),
 	}); err != nil {
 		log.Printf("preferences: upsert: %v", err)
 		s.setNotify(w, NotifyDanger, "Could not save preferences. Please try again.")
@@ -226,4 +259,68 @@ func splitTrimmed(s string) []string {
 		}
 	}
 	return out
+}
+
+// handleStandingAskAdd adds one "every week" rule from Preferences.
+//
+//	POST /preferences/standing/add  {standing_title, standing_slot..., standing_every, standing_note}
+func (s *Server) handleStandingAskAdd(w http.ResponseWriter, r *http.Request) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	_ = r.ParseForm()
+	a := db.MealAsk{
+		Title: truncateRunes(strings.TrimSpace(r.FormValue("standing_title")), 120),
+		Note:  truncateRunes(strings.TrimSpace(r.FormValue("standing_note")), 300),
+	}
+	for _, sl := range r.Form["standing_slot"] {
+		if _, ok := slotLabels[sl]; ok {
+			a.Slots = append(a.Slots, sl)
+		}
+	}
+	a.EveryDay = r.FormValue("standing_every") == "1" && len(a.Slots) > 0
+	if a.Title == "" {
+		s.setNotify(w, NotifyWarning, "Name the meal for the rule, e.g. Eggs.")
+		http.Redirect(w, r, "/preferences#standing-heading", http.StatusSeeOther)
+		return
+	}
+	prefs, _ := s.store.GetPreferences(r.Context(), hh.ID)
+	asks := append(prefs.StandingAsks, a)
+	if len(asks) > maxMealAsks {
+		s.setNotify(w, NotifyWarning, "That's as many weekly rules as a plan can take.")
+		http.Redirect(w, r, "/preferences#standing-heading", http.StatusSeeOther)
+		return
+	}
+	if err := s.store.SetStandingAsks(r.Context(), hh.ID, asks); err != nil {
+		log.Printf("preferences: add standing ask: %v", err)
+		s.setNotify(w, NotifyDanger, "Couldn't save that rule. Try again.")
+	} else {
+		s.setNotify(w, NotifySuccess, "Added "+a.Title+" to your weekly rules.")
+	}
+	http.Redirect(w, r, "/preferences#standing-heading", http.StatusSeeOther)
+}
+
+// handleStandingAskDelete removes the i-th "every week" rule.
+//
+//	POST /preferences/standing/delete  {i}
+func (s *Server) handleStandingAskDelete(w http.ResponseWriter, r *http.Request) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	i, err := strconv.Atoi(r.FormValue("i"))
+	prefs, _ := s.store.GetPreferences(r.Context(), hh.ID)
+	if err != nil || i < 0 || i >= len(prefs.StandingAsks) {
+		http.Redirect(w, r, "/preferences#standing-heading", http.StatusSeeOther)
+		return
+	}
+	asks := append(append([]db.MealAsk{}, prefs.StandingAsks[:i]...), prefs.StandingAsks[i+1:]...)
+	if err := s.store.SetStandingAsks(r.Context(), hh.ID, asks); err != nil {
+		log.Printf("preferences: delete standing ask: %v", err)
+		s.setNotify(w, NotifyDanger, "Couldn't remove that rule. Try again.")
+	}
+	http.Redirect(w, r, "/preferences#standing-heading", http.StatusSeeOther)
 }

@@ -214,7 +214,7 @@ func TestBuildRequestedMeals(t *testing.T) {
 	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	out, picked := s.buildRequestedMeals(r, hh.ID)
+	out, picked, _ := s.buildRequestedMeals(r, hh.ID)
 
 	// The saved copy of the request names exactly the recipes that were used.
 	if len(picked) != 1 || picked[0].ID != recipe.ID || picked[0].Title != "Grandma's Lasagna" {

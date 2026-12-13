@@ -44,77 +44,57 @@
     <button type="submit" class="btn btn-danger btn-sm">{{icon "delete"}} Delete selected</button>
 </form>
 
-<div class="card">
-    <table class="data-table" aria-label="Recipe catalog">
-        <thead>
-            <tr>
-                <th class="data-table__check">
-                    <input type="checkbox" id="recipe-select-all" aria-label="Select every recipe on this page">
-                </th>
-                <th><span class="sr-only">Photo</span></th>
-                <th>Title</th>
-                <th>Source</th>
-                <th>Servings</th>
-                <th>Time</th>
-                <th>Tags</th>
-                <th>Added</th>
-                <th></th>
-            </tr>
-        </thead>
-        <tbody id="recipe-rows">
-            {{range .Data.Recipes}}
-            <tr>
-                <td data-label="Select" class="data-table__check">
-                    <input type="checkbox" name="ids" value="{{.ID}}" form="recipe-bulk-form"
-                           data-recipe-select aria-label="Select {{.Title}}">
-                </td>
-                <td data-label="Photo">
-                    <a href="/recipes/{{.ID}}" class="recipe-thumb" aria-label="View {{.Title}}">
-                        {{if .ImagePath}}
-                        <img src="/recipe-images/{{.ImagePath}}" alt="" loading="lazy" width="56" height="40">
-                        {{else}}
-                        <span class="recipe-thumb__placeholder" aria-hidden="true">{{icon "fork"}}</span>
-                        {{end}}
-                    </a>
-                </td>
-                <td data-label="Title"><a href="/recipes/{{.ID}}">{{.Title}}</a></td>
-                <td data-label="Source">
-                    {{if eq .SourceKind "imported"}}
-                        {{if .SourceSite}}<span title="{{.SourceURL}}">{{.SourceSite}}</span>{{else}}Web import{{end}}
-                        {{if .SourceAuthor}}<span class="text-muted" style="display:block;font-size:0.8rem">by {{.SourceAuthor}}</span>{{end}}
-                    {{else if eq .SourceKind "manual"}}
-                        Hand-entered
-                    {{else}}
-                        AI-generated
-                    {{end}}
-                </td>
-                <td data-label="Servings">{{if .Servings}}{{.Servings}}{{else}} - {{end}}</td>
-                <td data-label="Time">
-                    {{if or .PrepMinutes .CookMinutes}}
-                        {{if .PrepMinutes}}{{.PrepMinutes}}m prep{{end}}
-                        {{if and .PrepMinutes .CookMinutes}} + {{end}}
-                        {{if .CookMinutes}}{{.CookMinutes}}m cook{{end}}
-                    {{else}} - {{end}}
-                </td>
-                <td data-label="Tags">
-                    {{range .Tags}}<span class="badge">{{.}}</span> {{end}}
-                </td>
-                <td data-label="Added">{{(local .CreatedAt).Format "Jan 2"}}</td>
-                <td data-label="" class="data-table__actions">
-                    <a href="/recipes/{{.ID}}" class="btn-icon" title="View" aria-label="View {{.Title}}">{{icon "eye"}}</a>
-                    <a href="/recipes/{{.ID}}#edit" class="btn-icon" title="Edit" aria-label="Edit {{.Title}}">{{icon "pencil"}}</a>
-                    <form method="POST" action="/recipes/{{.ID}}/delete"
-                          data-confirm="Delete &quot;{{.Title}}&quot;? This cannot be undone. Meals already on a plan keep their copy." data-confirm-title="Delete recipe" data-confirm-label="Delete" data-confirm-danger>
-                        {{$.CSRFField}}
-                        <button type="submit" class="btn-icon btn-icon--danger" title="Delete" aria-label="Delete {{.Title}}">{{icon "delete"}}</button>
-                    </form>
-                </td>
-            </tr>
-            {{end}}
-        </tbody>
-    </table>
-    {{template "pagination" .Data.Page}}
+{{/* Image cards rather than a table: a recipe is picked by how it looks as
+     much as by its name. A recipe with no photo gets a tinted placeholder,
+     its hue hashed from the title (same palette as the tags). */}}
+<div class="bulk-select-all">
+    <label class="checkbox-label">
+        <input type="checkbox" id="recipe-select-all" aria-label="Select every recipe on this page"> Select all
+    </label>
 </div>
+<ul class="recipe-grid" id="recipe-rows" aria-label="Recipe catalog">
+    {{range .Data.Recipes}}
+    <li class="recipe-card">
+        <label class="recipe-card__check" title="Select {{.Title}}">
+            <input type="checkbox" name="ids" value="{{.ID}}" form="recipe-bulk-form"
+                   data-recipe-select aria-label="Select {{.Title}}">
+        </label>
+        <a href="/recipes/{{.ID}}" class="recipe-card__media" tabindex="-1" aria-hidden="true">
+            {{if .ImagePath}}
+            <img src="/recipe-images/{{.ImagePath}}" alt="" loading="lazy">
+            {{else}}
+            <span class="recipe-card__placeholder {{pill "tag" .Title}}">{{icon "pot-steam"}}</span>
+            {{end}}
+        </a>
+        <div class="recipe-card__body">
+            <a href="/recipes/{{.ID}}" class="recipe-card__title">{{.Title}}</a>
+            <p class="recipe-card__meta">
+                {{if eq .SourceKind "imported"}}{{icon "link"}}
+                    {{if .SourceSite}}<span title="{{.SourceURL}}">{{.SourceSite}}</span>{{else}}Web import{{end}}{{if .SourceAuthor}} · {{.SourceAuthor}}{{end}}
+                {{else if eq .SourceKind "manual"}}{{icon "pencil"}} Hand-entered
+                {{else}}{{icon "robot"}} AI-generated{{end}}
+            </p>
+            <p class="recipe-card__meta">
+                {{if .Servings}}<span>{{.Servings}} srv</span>{{end}}
+                {{if or .PrepMinutes .CookMinutes}}<span>{{add .PrepMinutes .CookMinutes}} min</span>{{end}}
+                <span>Added {{(local .CreatedAt).Format "Jan 2"}}</span>
+            </p>
+            {{if .Tags}}
+            <div class="recipe-card__tags">{{range .Tags}}<span class="badge {{pill "tag" .}}">{{.}}</span>{{end}}</div>
+            {{end}}
+        </div>
+        <div class="recipe-card__actions">
+            <a href="/recipes/{{.ID}}#edit" class="btn-icon" title="Edit" aria-label="Edit {{.Title}}">{{icon "pencil"}}</a>
+            <form method="POST" action="/recipes/{{.ID}}/delete"
+                  data-confirm="Delete &quot;{{.Title}}&quot;? This cannot be undone. Meals already on a plan keep their copy." data-confirm-title="Delete recipe" data-confirm-label="Delete" data-confirm-danger>
+                {{$.CSRFField}}
+                <button type="submit" class="btn-icon btn-icon--danger" title="Delete" aria-label="Delete {{.Title}}">{{icon "delete"}}</button>
+            </form>
+        </div>
+    </li>
+    {{end}}
+</ul>
+{{template "pagination" .Data.Page}}
 <script nonce="{{cspNonce}}">
 (function () {
     var form = document.getElementById('recipe-bulk-form');
@@ -148,13 +128,13 @@
 </script>
 {{else if .Data.Filtered}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "search"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-search"}}</div>
     <h2 class="skeleton-card__title">No recipes match these filters</h2>
     <p class="skeleton-card__body"><a href="/recipes">Clear filters</a> to see all recipes.</p>
 </div>
 {{else}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "book"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-recipes"}}</div>
     <h2 class="skeleton-card__title">No recipes yet</h2>
     <p class="skeleton-card__body">
         Import a recipe from the web or enter one by hand.

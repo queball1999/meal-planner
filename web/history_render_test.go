@@ -59,9 +59,8 @@ func TestHistoryPageExecutes(t *testing.T) {
 			t.Errorf("rendered history page missing %q", want)
 		}
 	}
-	// A CanRegenerate row without an LLM configured must not offer a retry
-	// trigger that would silently no-op (must-include-modal isn't in the DOM
-	// when HasLLM is false).
+	// Without an LLM the dialog still plans (from saved recipes), so a
+	// CanRegenerate row offers the retry and the dialog is on the page.
 	noLLM := data
 	noLLM.Data = historyPageData{
 		HasLLM: false,
@@ -71,7 +70,7 @@ func TestHistoryPageExecutes(t *testing.T) {
 	if err := tmpl.ExecuteTemplate(&buf, "layout.html", noLLM); err != nil {
 		t.Fatalf("execute (no LLM): %v", err)
 	}
-	if strings.Contains(buf.String(), `data-modal-open="must-include-modal"`) {
-		t.Error("retry trigger rendered with no LLM configured (must-include-modal isn't in the DOM)")
+	if !strings.Contains(buf.String(), `data-modal-open="must-include-modal"`) || !strings.Contains(buf.String(), `id="must-include-modal"`) {
+		t.Error("no retry trigger, or no dialog for it, with no LLM configured")
 	}
 }

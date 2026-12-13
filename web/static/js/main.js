@@ -836,3 +836,34 @@ function goeatCSRF() {
         });
     });
 })();
+
+/* ── Thumbs-up: "Save to your recipes?" ──────────────────────────────────
+ * A like form carries data-save-ask="<title>" when the meal isn't in Recipes
+ * and the household's "Save new dishes" setting is "ask" (Preferences). The
+ * like itself always goes through; the answer only decides save_recipe. */
+(function initSaveAsk() {
+    document.addEventListener('submit', function (e) {
+        var form = e.target;
+        if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-save-ask')) return;
+        if (form.dataset.saveAsked) return; // second pass: the answer is in
+        if (!window.goeat || !window.goeat.confirm) return; // no dialog: just like
+        e.preventDefault();
+        var title = form.getAttribute('data-save-ask');
+        window.goeat.confirm('Save "' + title + '" to your recipes so you can cook it again?', {
+            title: 'Save to your recipes?',
+            confirmLabel: 'Like and save',
+            cancelLabel: 'Just like it',
+        }).then(function (yes) {
+            var input = form.querySelector('input[name="save_recipe"]');
+            if (!input) {
+                input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'save_recipe';
+                form.appendChild(input);
+            }
+            input.value = yes ? '1' : '0';
+            form.dataset.saveAsked = '1';
+            form.requestSubmit ? form.requestSubmit() : form.submit();
+        });
+    }, true);
+})();

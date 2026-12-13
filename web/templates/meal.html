@@ -113,7 +113,7 @@
         <!-- Feedback -->
         <p class="field-label">Rate this meal</p>
         <div style="display:flex;gap:.5rem">
-            <form method="POST" action="/meals/{{.Data.Meal.ID}}/feedback">
+            <form method="POST" action="/meals/{{.Data.Meal.ID}}/feedback"{{if .Data.AskSave}} data-save-ask="{{.Data.Meal.Title}}"{{end}}>
                 {{.CSRFField}}
                 <input type="hidden" name="rating" value="1">
                 <button type="submit" class="btn btn-secondary">{{icon "thumb-up"}} Like</button>
@@ -124,6 +124,15 @@
                 <button type="submit" class="btn btn-secondary">{{icon "thumb-down"}} Dislike</button>
             </form>
         </div>
+
+        {{if .Data.CanSave}}
+        <p class="field-label" style="margin-top:.75rem">Keep this dish</p>
+        <p class="form-section__desc">It isn't in your Recipes yet. Save it to cook it again in a later week.</p>
+        <form method="POST" action="/meals/{{.Data.Meal.ID}}/save-recipe">
+            {{.CSRFField}}
+            <button type="submit" class="btn btn-secondary">{{icon "book"}} Save to recipes</button>
+        </form>
+        {{end}}
 
         <!-- Lock toggle -->
         <p class="field-label" style="margin-top:.75rem">Lock this meal</p>

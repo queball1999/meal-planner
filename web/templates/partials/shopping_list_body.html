@@ -5,7 +5,7 @@
 {{with .Data.List}}
 {{if not .HasPlan}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "cart"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-basket"}}</div>
     <h2 class="skeleton-card__title">No shopping list yet</h2>
     <p class="skeleton-card__body">
         Generate a meal plan on the <a href="/plan">Plan</a> tab - the shopping list is built from it.

@@ -14,16 +14,16 @@
      GET /plan/generate/preview (the same resolveGenerateTarget the submit
      uses) and shows the dates on step 1, before anything is typed.
 
-     Three steps: step 1 is "anything you want to eat" (recipe picker + free
+     Four steps. Step 1 is "which meals": a day x breakfast/lunch/dinner
+     calendar (posted as slot=YYYY-MM-DD|slot). Only the ticked meals are
+     planned; every other meal the week already has is kept as it is
+     (plan.Targets). Step 2 is "anything you want to eat" (recipe picker + free
      text, and a slider - "novelty" - for how the meals nobody asked for are
-     split between saved recipes and new dishes; see plan.rollRecipeMix), step 2 is "anything already in the fridge or pantry": rows of
-     ingredient + quantity + unit (on_hand_name / on_hand_qty / on_hand_unit),
-     added by searching the pantry/catalog (Choices.js) or typing a new one;
-     handlers_plan.go saves them to the pantry and tells the plan. Step 3
-     reads the whole request back - dates, what gets replaced, every ask -
-     and is the only step that submits. It stands in for the old "this
-     replaces your plan" confirm: the same warning, next to everything else
-     about to happen, instead of a second dialog after the fact.
+     split between saved recipes and new dishes; see plan.rollRecipeMix).
+     Step 3 is "anything already in the fridge or pantry": rows of
+     ingredient + quantity + unit (on_hand_name / on_hand_qty / on_hand_unit);
+     handlers_plan.go saves them to the pantry and tells the plan. Step 4
+     reads the whole request back and is the only step that submits.
 
      What was submitted is kept on the plan (db.PlanRequest). "Reuse an
      earlier request" on step 1 loads one back in from GET /plan/requests.
@@ -31,14 +31,14 @@
      The modal's own form always posts to /plan/generate. */}}
 {{define "partials/must_include_modal.html"}}
 {{template "partials/modal_open.html" dict "ID" "must-include-modal" "Title" "Anything you want to eat?" "Form" true}}
-  <form method="POST" action="/plan/generate" id="must-include-form">
+  <form method="POST" action="/plan/generate" id="must-include-form" data-has-llm="{{if .Data.HasLLM}}true{{else}}false{{end}}">
     {{.CSRFField}}
     <input type="hidden" name="week" id="must-include-week" value="">
     <input type="hidden" name="scope" id="must-include-scope" value="full">
 
     <div id="must-include-step-1" tabindex="-1">
     <div class="gen-when" aria-live="polite">
-      <span class="gen-when__icon" aria-hidden="true">{{icon "calendar"}}</span>
+      <span class="gen-when__icon" aria-hidden="true">{{icon "calendar-check"}}</span>
       <div>
         <strong id="must-include-when">Working out the dates…</strong>
         <p class="gen-when__note" id="must-include-replaces" hidden></p>
@@ -57,6 +57,31 @@
       </label>
     </div>
 
+    <p class="text-muted">Tap the meals you want planned. Anything left unticked keeps whatever it already has.</p>
+
+    <div class="slot-toolbar" role="toolbar" aria-label="Quick select">
+      <button type="button" class="btn btn-secondary btn-sm" data-slot-quick="all">{{icon "check-all"}} Mark all</button>
+      <button type="button" class="btn btn-secondary btn-sm slot-quick--breakfast" data-slot-quick="breakfast">{{icon "slot-breakfast"}} All breakfasts</button>
+      <button type="button" class="btn btn-secondary btn-sm slot-quick--lunch" data-slot-quick="lunch">{{icon "slot-lunch"}} All lunches</button>
+      <button type="button" class="btn btn-secondary btn-sm slot-quick--dinner" data-slot-quick="dinner">{{icon "slot-dinner"}} All dinners</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-slot-quick="none">{{icon "check-none"}} Clear</button>
+    </div>
+
+    <div class="slot-picker" id="slot-picker" role="grid" aria-label="Meals to plan"></div>
+    <div id="slot-inputs" hidden></div>
+    <p class="field-hint" id="slot-count" aria-live="polite"></p>
+    <template id="slot-icon-breakfast">{{icon "slot-breakfast"}}</template>
+    <template id="slot-icon-lunch">{{icon "slot-lunch"}}</template>
+    <template id="slot-icon-dinner">{{icon "slot-dinner"}}</template>
+
+    <div class="modal-dialog__footer modal-dialog__footer--sticky">
+      <span class="field-hint modal-dialog__step">Step 1 of 4</span>
+      <button type="button" class="btn btn-ghost" data-modal-close>Cancel</button>
+      <button type="button" class="btn btn-primary" id="must-include-next">Next {{icon "arrow-right"}}</button>
+    </div>
+    </div>
+
+    <div id="must-include-step-2" tabindex="-1" hidden>
     <div class="field" id="must-include-reuse-field" hidden>
       <label class="field-label" for="must-include-reuse">Reuse an earlier request</label>
       <select class="field-input" id="must-include-reuse">
@@ -65,23 +90,18 @@
       <p class="field-hint">Loads what you asked for that week - recipes, typed meals and on-hand food - so you can send it again or change it first.</p>
     </div>
 
+    {{if .Data.HasLLM}}
     <p class="text-muted">
       Pick from your saved recipes, or just describe something - the plan will
-      build the rest of the week around it. Leave both blank to let it decide
-      everything.
+      build the rest around it. Leave both blank to let it decide.
     </p>
-
-    <div class="field" id="must-include-scope-field" hidden>
-      <span class="field-label">This week is already underway - what should it plan?</span>
-      <label class="people-picker__option">
-        <input type="radio" name="scope-choice" value="remaining" checked>
-        <span>Just the remaining days <span class="text-muted">(recommended - skips days that already happened)</span></span>
-      </label>
-      <label class="people-picker__option">
-        <input type="radio" name="scope-choice" value="full">
-        <span>The whole week <span class="text-muted">(replans every day, including ones already past)</span></span>
-      </label>
-    </div>
+    {{else}}
+    <p class="text-muted">
+      No AI provider is set up, so the plan is built from your saved recipes:
+      the ones you pick go in first, the rest are chosen for you. Paste a
+      recipe link below to import it and add it.
+    </p>
+    {{end}}
 
     <div class="field">
       <label class="field-label" for="must-include-q">Search your saved recipes</label>
@@ -94,15 +114,35 @@
       No saved recipes match. Import or write one on the
       <a href="/recipes">Recipes</a> page, or just type it below instead.
     </p>
-    <div id="must-include-selected" class="chip-row" aria-live="polite"></div>
+    {{/* Each picked recipe or named meal is a row: which slots it goes in,
+         every day or once, a note for the planner, and (owners) whether to
+         remember it every week. See parseMealAsks for the fields. */}}
+    <ul class="ask-list" id="must-include-selected" aria-live="polite"></ul>
+    <div class="ask-add">
+      <input class="field-input" id="ask-add-title" type="text" maxlength="120" autocomplete="off"
+             placeholder="Or name a meal to pin, e.g. Eggs" aria-label="Name a meal">
+      <button type="button" class="btn btn-secondary btn-sm" id="ask-add-btn">{{icon "plus"}} Add</button>
+    </div>
+    {{if .CanOwn}}<input type="hidden" name="asks_present" value="1">{{end}}
+    <template id="ask-icon-recipe">{{icon "book"}}</template>
+    <template id="ask-icon-note">{{icon "note"}}</template>
+    <template id="ask-icon-pin">{{icon "pin"}}</template>
 
     <div class="field">
+      {{if .Data.HasLLM}}
       <label class="field-label" for="must-include-text">Or type meals you want (one per line)</label>
       <textarea class="field-input" id="must-include-text" name="must_include_text" rows="3"
-                placeholder="e.g. something with salmon on Friday"></textarea>
+                placeholder="e.g. something with salmon on Friday, or paste a recipe link"></textarea>
+      {{else}}
+      <label class="field-label" for="must-include-text">Or paste recipe links (one per line)</label>
+      <textarea class="field-input" id="must-include-text" name="must_include_text" rows="3"
+                placeholder="https://…"></textarea>
+      {{end}}
+      <p class="field-hint">{{icon "link"}} A pasted recipe link is imported into your Recipes and added above.</p>
+      <ul class="link-imports" id="link-imports" aria-live="polite"></ul>
     </div>
 
-    <div class="field">
+    <div class="field"{{if not .Data.HasLLM}} hidden{{end}}>
       <label class="field-label" for="must-include-novelty">For every other meal</label>
       <input class="novelty-range" id="must-include-novelty" name="novelty" type="range"
              min="0" max="100" step="10" value="50" aria-describedby="must-include-novelty-hint">
@@ -114,13 +154,13 @@
     </div>
 
     <div class="modal-dialog__footer modal-dialog__footer--sticky">
-      <span class="field-hint modal-dialog__step">Step 1 of 3</span>
-      <button type="button" class="btn btn-ghost" data-modal-close>Cancel</button>
-      <button type="button" class="btn btn-primary" id="must-include-next">Next {{icon "arrow-right"}}</button>
+      <span class="field-hint modal-dialog__step">Step 2 of 4</span>
+      <button type="button" class="btn btn-ghost" id="must-include-back-0">{{icon "arrow-left"}} Back</button>
+      <button type="button" class="btn btn-primary" id="must-include-next-2">Next {{icon "arrow-right"}}</button>
     </div>
     </div>
 
-    <div id="must-include-step-2" tabindex="-1" hidden>
+    <div id="must-include-step-3" tabindex="-1" hidden>
     <p class="text-muted">
       List what's already in the fridge or pantry and the plan will use it up
       first - leftovers, half-used veg, the chicken that needs eating. Leave it
@@ -144,20 +184,29 @@
       <ul class="onhand-list" id="onhand-list" aria-live="polite"></ul>
       <p class="field-hint" id="onhand-empty">Nothing added yet.</p>
     </div>
+
+    <div class="field">
+      <label class="toggle-wrap">
+        <input type="checkbox" name="replace_pantry" value="1" id="onhand-replace">
+        <span class="toggle-track"></span>
+        <span class="toggle-label">Replace my pantry with this list</span>
+      </label>
+      <p class="field-hint">Deletes everything in your <a href="/pantry">Pantry</a> first, so old stock doesn't linger. Leave off to add to it.</p>
+    </div>
     <template id="onhand-unit-tpl">{{template "unitSelect" dict "name" "on_hand_unit" "current" "each" "class" "onhand-row__unit"}}</template>
     <template id="onhand-icon-minus">{{icon "minus"}}</template>
     <template id="onhand-icon-plus">{{icon "plus"}}</template>
     <template id="onhand-icon-close">{{icon "close"}}</template>
 
     <div class="modal-dialog__footer modal-dialog__footer--sticky">
-      <span class="field-hint modal-dialog__step">Step 2 of 3</span>
+      <span class="field-hint modal-dialog__step">Step 3 of 4</span>
       <button type="button" class="btn btn-ghost" id="must-include-back">{{icon "arrow-left"}} Back</button>
       <button type="button" class="btn btn-primary" id="must-include-review">Review {{icon "arrow-right"}}</button>
     </div>
     </div>
 
-    <div id="must-include-step-3" tabindex="-1" hidden>
-    <p class="text-muted">Nothing has been sent yet. This is what "Generate plan" will do.</p>
+    <div id="must-include-step-4" tabindex="-1" hidden>
+    <p class="text-muted">Nothing has been sent yet. This is what "{{if .Data.HasLLM}}Generate plan{{else}}Build plan{{end}}" will do.</p>
     <div class="gen-when" id="must-include-mix" aria-live="polite" hidden>
       <span class="gen-when__icon" aria-hidden="true">{{icon "chef-hat"}}</span>
       <div>
@@ -168,10 +217,21 @@
     <input type="hidden" name="saved_meals" id="must-include-saved" value="">
     <dl class="gen-review" id="must-include-summary"></dl>
 
+    <div class="field"{{if not .Data.HasLLM}} hidden{{end}}>
+      <label class="field-label" for="must-include-save">New dishes the plan invents</label>
+      <select class="field-input" id="must-include-save" name="save_recipes">
+        <option value="">Use my setting</option>
+        <option value="ask">Don't save - ask when we give one a thumbs-up</option>
+        <option value="always">Save them all to Recipes</option>
+        <option value="never">Don't save them</option>
+      </select>
+      <p class="field-hint" id="must-include-save-hint">Change the default in <a href="/preferences">Preferences</a>.</p>
+    </div>
+
     <div class="modal-dialog__footer modal-dialog__footer--sticky">
-      <span class="field-hint modal-dialog__step">Step 3 of 3</span>
+      <span class="field-hint modal-dialog__step">Step 4 of 4</span>
       <button type="button" class="btn btn-ghost" id="must-include-back-2">{{icon "arrow-left"}} Back</button>
-      <button type="submit" class="btn btn-primary">{{icon "chef-hat"}} Generate plan</button>
+      <button type="submit" class="btn btn-primary">{{icon "chef-hat"}} {{if .Data.HasLLM}}Generate plan{{else}}Build plan{{end}}</button>
     </div>
     </div>
   </form>
@@ -186,36 +246,45 @@
     var form = document.getElementById('must-include-form');
     var weekInput = document.getElementById('must-include-week');
     var scopeInput = document.getElementById('must-include-scope');
-    var scopeField = document.getElementById('must-include-scope-field');
-    var scopeChoices = form.querySelectorAll('input[name="scope-choice"]');
     var q = document.getElementById('must-include-q');
     var list = document.getElementById('must-include-list');
     var empty = document.getElementById('must-include-empty');
     var selectedRow = document.getElementById('must-include-selected');
-    var selected = {}; // id -> title
+    var canOwn = {{if .CanOwn}}true{{else}}false{{end}};
+    var asks = [];     // ask rows: {recipeId, title, slots{}, every, note, remember}
+    var selected = {}; // recipe id -> its ask row, for the picker's marks
 
-    // Three steps in one form: "what do you want to eat", "what's already in
-    // the fridge", then a read-back of the whole request. Every step stays in
-    // the DOM (just hidden), so every field posts together on the one submit
-    // from step 3.
+    // Four steps in one form: "which meals", "what do you want to eat",
+    // "what's already in the fridge", then a read-back of the whole request.
+    // Every step stays in the DOM (just hidden), so every field posts
+    // together on the one submit from step 4.
     var title = document.getElementById('must-include-modal-title');
+    var hasLLM = form.getAttribute('data-has-llm') === 'true';
     var steps = [
         document.getElementById('must-include-step-1'),
         document.getElementById('must-include-step-2'),
         document.getElementById('must-include-step-3'),
+        document.getElementById('must-include-step-4'),
     ];
-    var stepTitles = ['Anything you want to eat?', 'Anything already in the fridge or pantry?', 'Ready to generate?'];
+    var stepTitles = ['Which meals should it plan?', 'Anything you want to eat?', 'Anything already in the fridge or pantry?', 'Ready to generate?'];
+    if (!hasLLM) stepTitles[3] = 'Ready to build the plan?';
     var step = 1;
     var textEl = document.getElementById('must-include-text');
 
     function showStep(n) {
         // Leaving the fridge step with an ingredient still typed in the add
         // row: count it rather than silently dropping it.
-        if (step === 2 && n === 3 && (addName.value || '').trim()) addFromInputs();
+        if (step === 3 && n === 4 && (addName.value || '').trim()) addFromInputs();
+        if (step === 2) importLinks();
+        // Nothing ticked on the calendar: there is nothing to plan.
+        if (step === 1 && n > 1 && pickedCount() === 0) {
+            slotCount.textContent = 'Tick at least one meal to plan.';
+            return;
+        }
         step = n;
         steps.forEach(function (el, i) { el.hidden = i !== n - 1; });
         title.textContent = stepTitles[n - 1];
-        if (n === 3) { renderSummary(); loadMix(); }
+        if (n === 4) { renderSummary(); if (hasLLM) loadMix(); }
         // The step itself, not its first field: on a phone, focusing a text
         // field throws the keyboard up over the thing you were about to tap.
         steps[n - 1].focus();
@@ -245,8 +314,11 @@
     function replacesText(d) {
         if (!d.replaces) return '';
         return 'That week already has a plan with ' + d.replaces +
-            '. It will be replaced - canceled, but kept in Plan History.';
+            '. Ticked meals are replaced and the rest carried over; the old plan stays in Plan History.';
     }
+
+    var saveSel = document.getElementById('must-include-save');
+    var SAVE_LABELS = { ask: 'ask on thumbs-up', always: 'save them all', never: "don't save" };
 
     function loadPreview() {
         var seq = ++previewSeq;
@@ -257,22 +329,25 @@
                 if (seq !== previewSeq) return; // a newer choice is already in flight
                 if (!d || !d.ok) throw new Error((d && d.error) || 'bad response');
                 preview = d;
+                var saveDefault = saveSel.querySelector('option[value=""]');
+                saveDefault.textContent = 'Use my setting (' + (SAVE_LABELS[d.save_ai_recipes] || 'ask on thumbs-up') + ')';
                 whenEl.textContent = whenText(d);
                 replacesEl.textContent = replacesText(d);
                 replacesEl.hidden = !d.replaces;
-                scopeField.hidden = !d.mid_week;
+                renderCalendar(d.calendar || []);
+                loadStanding(d.standing);
                 if (d.rolled && !rollOffer) {
                     rollOffer = d;
                     targetNextEl.textContent = '(' + d.week_label + ', recommended)';
                     targetCurrentEl.textContent = '(' + d.current_week_label + ')';
                     targetField.hidden = false;
                 }
-                if (step === 3) renderSummary();
+                if (step === 4) renderSummary();
             })
             .catch(function () {
                 if (seq !== previewSeq) return;
                 preview = null;
-                whenEl.textContent = 'Couldn\'t work out the dates - the plan page will show them once it starts.';
+                whenEl.textContent = 'Couldn\'t load that week - close this and try again.';
                 replacesEl.hidden = true;
             });
     }
@@ -284,6 +359,179 @@
             loadPreview();
         });
     });
+
+    // ── Step 1: which meals ──────────────────────────────────────────────
+    // One button per day x slot, pressed = planned. The pressed set is
+    // mirrored into hidden slot=DATE|SLOT inputs, which is all the server
+    // reads. The weekday pattern last submitted (say, dinners only) is
+    // remembered in this browser and used as the default for the next week.
+    var SLOTS = ['breakfast', 'lunch', 'dinner'];
+    var SLOT_LABELS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner' };
+    var PATTERN_KEY = 'genSlotPattern';
+    var slotPicker = document.getElementById('slot-picker');
+    var slotInputs = document.getElementById('slot-inputs');
+    var slotCount = document.getElementById('slot-count');
+    var calendar = [];    // preview.calendar
+    var picked = {};      // "date|slot" -> true
+    var calendarWeek = ''; // week the defaults were last applied to
+
+    function slotIcon(slot) { return document.getElementById('slot-icon-' + slot).innerHTML; }
+    function pickedCount() { return Object.keys(picked).length; }
+
+    function storedPattern() {
+        try { return JSON.parse(localStorage.getItem(PATTERN_KEY) || 'null'); } catch (e) { return null; }
+    }
+    function savePattern() {
+        // weekday -> slots, e.g. {"Mon":["dinner"]}, from the days not past.
+        var pat = {};
+        calendar.forEach(function (d) {
+            if (d.past) return;
+            pat[d.day] = SLOTS.filter(function (sl) { return picked[d.date + '|' + sl]; });
+        });
+        try { localStorage.setItem(PATTERN_KEY, JSON.stringify(pat)); } catch (e) { /* private mode */ }
+    }
+
+    function applyDefaults() {
+        picked = {};
+        var pat = storedPattern();
+        calendar.forEach(function (d) {
+            if (d.past) return;
+            var slots = pat && pat[d.day] ? pat[d.day] : SLOTS;
+            slots.forEach(function (sl) { if (SLOTS.indexOf(sl) >= 0) picked[d.date + '|' + sl] = true; });
+        });
+    }
+
+    function setPicked(key, on) { if (on) picked[key] = true; else delete picked[key]; }
+
+    function renderCalendar(days) {
+        calendar = days;
+        if (preview && preview.week_start !== calendarWeek) {
+            calendarWeek = preview.week_start;
+            applyDefaults();
+        }
+        slotPicker.innerHTML = '';
+        var head = document.createElement('div');
+        head.className = 'slot-picker__row slot-picker__row--head';
+        head.appendChild(document.createElement('span'));
+        SLOTS.forEach(function (sl) {
+            var h = document.createElement('button');
+            h.type = 'button';
+            h.className = 'slot-picker__col slot--' + sl;
+            h.innerHTML = slotIcon(sl);
+            var t = document.createElement('span');
+            t.textContent = SLOT_LABELS[sl];
+            h.appendChild(t);
+            h.setAttribute('aria-label', 'Toggle every ' + SLOT_LABELS[sl].toLowerCase());
+            h.addEventListener('click', function () { quick(sl); });
+            head.appendChild(h);
+        });
+        slotPicker.appendChild(head);
+
+        days.forEach(function (d) {
+            var row = document.createElement('div');
+            row.className = 'slot-picker__row' + (d.past ? ' slot-picker__row--past' : '') + (d.today ? ' slot-picker__row--today' : '');
+            row.setAttribute('role', 'row');
+            var lab = document.createElement('button');
+            lab.type = 'button';
+            lab.className = 'slot-picker__day';
+            lab.setAttribute('aria-label', 'Toggle every meal on ' + d.day + ' ' + d.label);
+            var dn = document.createElement('strong');
+            dn.textContent = d.day;
+            var dl = document.createElement('span');
+            dl.textContent = d.today ? 'Today' : d.label;
+            lab.appendChild(dn);
+            lab.appendChild(dl);
+            lab.addEventListener('click', function () {
+                var all = SLOTS.every(function (sl) { return picked[d.date + '|' + sl]; });
+                SLOTS.forEach(function (sl) { setPicked(d.date + '|' + sl, !all); });
+                slotsChanged();
+            });
+            row.appendChild(lab);
+
+            SLOTS.forEach(function (sl) {
+                var key = d.date + '|' + sl;
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'slot-cell slot--' + sl;
+                b.setAttribute('role', 'gridcell');
+                b.dataset.key = key;
+                var has = d.meals && d.meals[sl];
+                b.innerHTML = slotIcon(sl);
+                var txt = document.createElement('span');
+                txt.className = 'slot-cell__text';
+                txt.textContent = has ? d.meals[sl] : '';
+                b.appendChild(txt);
+                b.title = SLOT_LABELS[sl] + ', ' + d.day + ' ' + d.label + (has ? ' - now: ' + d.meals[sl] : '');
+                b.addEventListener('click', function () { setPicked(key, !picked[key]); slotsChanged(); });
+                row.appendChild(b);
+            });
+            slotPicker.appendChild(row);
+        });
+        syncSlots();
+    }
+
+    // quick is the toolbar: "all", "none", or a slot name, which ticks that
+    // slot on every day not past - or unticks it everywhere if it already is.
+    function quick(what) {
+        if (what === 'none') { picked = {}; slotsChanged(); return; }
+        var live = calendar.filter(function (d) { return !d.past; });
+        if (!live.length) live = calendar;
+        var slots = what === 'all' ? SLOTS : [what];
+        var all = live.every(function (d) {
+            return slots.every(function (sl) { return picked[d.date + '|' + sl]; });
+        });
+        live.forEach(function (d) {
+            slots.forEach(function (sl) { setPicked(d.date + '|' + sl, !all || what === 'all'); });
+        });
+        slotsChanged();
+    }
+    modal.querySelectorAll('[data-slot-quick]').forEach(function (b) {
+        b.addEventListener('click', function () { quick(b.getAttribute('data-slot-quick')); });
+    });
+
+    function syncSlots() {
+        slotPicker.querySelectorAll('.slot-cell').forEach(function (b) {
+            var on = !!picked[b.dataset.key];
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+            b.classList.toggle('is-picked', on);
+        });
+        slotInputs.innerHTML = '';
+        Object.keys(picked).sort().forEach(function (key) {
+            var inp = document.createElement('input');
+            inp.type = 'hidden';
+            inp.name = 'slot';
+            inp.value = key;
+            slotInputs.appendChild(inp);
+        });
+        var n = pickedCount();
+        var replaced = 0, kept = 0;
+        calendar.forEach(function (d) {
+            SLOTS.forEach(function (sl) {
+                if (!d.meals || !d.meals[sl]) return;
+                if (picked[d.date + '|' + sl]) replaced++; else kept++;
+            });
+        });
+        var bits = [count(n, 'meal', 'meals') + ' to plan'];
+        if (replaced) bits.push(count(replaced, 'planned meal', 'planned meals') + ' replaced');
+        if (kept) bits.push(count(kept, 'meal', 'meals') + ' kept as they are');
+        slotCount.textContent = bits.join(' · ');
+    }
+
+    // A change the user made (not the defaults): sync, and let the dialog
+    // ask before a stray close throws the choice away.
+    function slotsChanged() {
+        syncSlots();
+        if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
+    }
+
+    function pickedLines() {
+        // "Dinner: Mon, Tue, Wed" per slot, for the review step.
+        return SLOTS.map(function (sl) {
+            var days = calendar.filter(function (d) { return picked[d.date + '|' + sl]; })
+                .map(function (d) { return d.day; });
+            return days.length ? SLOT_LABELS[sl] + ': ' + (days.length === 7 ? 'every day' : days.join(', ')) : '';
+        }).filter(Boolean);
+    }
 
     // ── Saved recipes or new dishes ──────────────────────────────────────
     // The slider is a chance per meal, rolled on the server; a meal picked or
@@ -360,11 +608,13 @@
         mixEl.hidden = true;
         savedInput.value = '';
         var ids = Object.keys(selected);
-        var asked = ids.length + textEl.value.split('\n').filter(function (l) { return l.trim(); }).length;
+        var asked = textEl.value.split('\n').filter(function (l) { return l.trim(); }).length;
+        asks.forEach(function (a) { asked += askSlotsUsed(a); });
         fetch('/plan/generate/mix?week=' + encodeURIComponent(weekInput.value) +
             '&scope=' + encodeURIComponent(scopeInput.value) +
             '&novelty=' + encodeURIComponent(noveltyEl.value) +
-            '&asked=' + asked + '&recipe_ids=' + encodeURIComponent(ids.join(',')),
+            '&asked=' + asked + '&meals=' + pickedCount() +
+            '&recipe_ids=' + encodeURIComponent(ids.join(',')),
             { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (d) {
@@ -400,28 +650,30 @@
 
     function renderSummary() {
         summaryEl.innerHTML = '';
-        if (preview) {
-            summaryRow('When', [whenText(preview)], replacesText(preview));
-        } else {
-            summaryRow('When', [whenEl.textContent]);
-        }
+        summaryRow('When', [preview ? preview.week_label : whenEl.textContent]);
+        summaryRow('Meals to plan', pickedLines().length ? pickedLines() : ['None ticked.'], slotCount.textContent);
 
-        var asks = Object.keys(selected).map(function (id) { return selected[id] + ' (saved recipe)'; });
+        var asked = asks.map(askText);
         textEl.value.split('\n').forEach(function (line) {
-            if (line.trim()) asks.push(line.trim());
+            if (line.trim()) asked.push(line.trim());
         });
+        var remembered = asks.filter(function (a) { return a.remember; }).length;
         summaryRow('Meals you asked for',
-            asks.length ? asks : ['Nothing specific - the plan decides every meal.']);
-        summaryRow(asks.length ? 'Every other meal' : 'Every meal', [noveltyText(noveltyEl.value)]);
+            asked.length ? asked : ['Nothing specific - the plan decides every meal.'],
+            remembered ? remembered + (remembered === 1 ? ' is' : ' are') + ' remembered for every week.' : '');
+        summaryRow(asked.length ? 'Every other meal' : 'Every meal', [hasLLM ? noveltyText(noveltyEl.value)
+            : 'One of your saved recipes, chosen for you. A slot stays empty if you run out.']);
 
         var have = Object.keys(rows).map(function (key) {
             var li = rows[key];
             return li.querySelector('input[type=hidden]').value + ' - ' +
                 li.querySelector('input[type=number]').value + ' ' + li.querySelector('select').value;
         });
+        var replacing = document.getElementById('onhand-replace').checked;
         summaryRow('Already have',
             have.length ? have : ['Nothing listed.'],
-            have.length ? 'Used up first, kept off the shopping list, and saved to your Pantry.' : '');
+            replacing ? 'Your Pantry is emptied first, then this list is saved to it.'
+                : (have.length ? 'Used up first, kept off the shopping list, and saved to your Pantry.' : ''));
     }
 
     // Step 2: rows of ingredient + quantity + unit. The row inputs are the
@@ -633,26 +885,29 @@
     }
 
     document.getElementById('must-include-next').addEventListener('click', function () { showStep(2); });
-    document.getElementById('must-include-back').addEventListener('click', function () { showStep(1); });
-    document.getElementById('must-include-review').addEventListener('click', function () { showStep(3); });
-    document.getElementById('must-include-back-2').addEventListener('click', function () { showStep(2); });
+    document.getElementById('must-include-back-0').addEventListener('click', function () { showStep(1); });
+    document.getElementById('must-include-next-2').addEventListener('click', function () { showStep(3); });
+    document.getElementById('must-include-back').addEventListener('click', function () { showStep(2); });
+    document.getElementById('must-include-review').addEventListener('click', function () { showStep(4); });
+    document.getElementById('must-include-back-2').addEventListener('click', function () { showStep(3); });
 
     // Enter in an earlier step's field would otherwise submit the whole form
     // and skip the read-back. Only step 3 submits.
     form.addEventListener('submit', function (e) {
-        if (step < 3) {
+        if (step < 4) {
             e.preventDefault();
             e.stopPropagation();
             showStep(step + 1);
+            return;
         }
-    });
-
-    scopeChoices.forEach(function (r) {
-        r.addEventListener('change', function () {
-            if (!r.checked) return;
-            scopeInput.value = r.value;
-            loadPreview();
-        });
+        if (Object.keys(importing).length) {
+            // A link is still importing: its recipe isn't an ask row yet.
+            e.preventDefault();
+            e.stopPropagation();
+            if (window.goeat && window.goeat.alert) window.goeat.alert('A recipe link is still importing - give it a moment, then try again.', { title: 'Still importing' });
+            return;
+        }
+        savePattern();
     });
 
     // ── Reuse an earlier request ─────────────────────────────────────────
@@ -661,6 +916,10 @@
     var reusable = {}; // plan id -> request, as GET /plan/requests returned it
 
     function clearRequest() {
+        importsEl.innerHTML = '';
+        document.getElementById('onhand-replace').checked = false;
+        saveSel.value = '';
+        asks = [];
         selected = {};
         renderSelected();
         q.value = '';
@@ -675,7 +934,13 @@
             // A recipe deleted since can't be picked, so its title is carried
             // over as a typed ask rather than dropped.
             if (rc.missing) lines.push(rc.title);
-            else selected[String(rc.id)] = rc.title;
+            else if (!(req.asks || []).some(function (a) { return a.recipe_id === rc.id; })) {
+                addAsk({ recipe_id: rc.id, title: rc.title });
+            }
+        });
+        (req.asks || []).forEach(function (a) {
+            if (a.recipe_id && (req.recipes || []).some(function (rc) { return rc.id === a.recipe_id && rc.missing; })) a.recipe_id = 0;
+            addAsk(a);
         });
         textEl.value = lines.join('\n');
         renderSelected();
@@ -727,33 +992,252 @@
         if (req) applyRequest(req); else clearRequest();
     });
 
+    // ── Recipe links in the typed box ────────────────────────────────────
+    // A line that is a link is imported (POST /plan/recipe-new, the meal
+    // picker's import, which needs no AI) and becomes an ask row; the line is
+    // then taken out of the box. A failed import leaves the line where it is
+    // and says why.
+    var importsEl = document.getElementById('link-imports');
+    var importing = {}; // url -> true while in flight
+    var URL_RE = /^https?:\/\/\S+$/i;
+
+    function importStatus(url, text, kind) {
+        var li = importsEl.querySelector('[data-url="' + CSS.escape(url) + '"]');
+        if (!li) {
+            li = document.createElement('li');
+            li.dataset.url = url;
+            importsEl.appendChild(li);
+        }
+        li.className = 'link-imports__row link-imports__row--' + kind;
+        li.textContent = text;
+        if (kind === 'ok') setTimeout(function () { li.remove(); }, 4000);
+    }
+
+    function dropLine(url) {
+        textEl.value = textEl.value.split('\n').filter(function (l) { return l.trim() !== url; }).join('\n');
+    }
+
+    function importLinks() {
+        textEl.value.split('\n').forEach(function (line) {
+            var url = line.trim();
+            if (!URL_RE.test(url) || importing[url]) return;
+            importing[url] = true;
+            importStatus(url, 'Importing ' + url + '…', 'busy');
+            var tok = document.getElementById('csrf-token');
+            fetch('/plan/recipe-new', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': tok ? tok.value : '' },
+                body: 'q=' + encodeURIComponent(url),
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    delete importing[url];
+                    if (!d || !d.ok) {
+                        importStatus(url, (d && d.error) || 'Couldn\'t import ' + url, 'error');
+                        return;
+                    }
+                    addAsk({ recipe_id: d.recipe_id, title: d.title || url });
+                    renderSelected();
+                    renderList(lastRows);
+                    dropLine(url);
+                    importStatus(url, (d.note === 'imported' ? 'Imported ' : 'Added ') + (d.title || url) +
+                        (d.note && d.note !== 'imported' ? ' (' + d.note + ')' : ''), 'ok');
+                    if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
+                })
+                .catch(function () {
+                    delete importing[url];
+                    importStatus(url, 'Couldn\'t reach the server to import ' + url, 'error');
+                });
+        });
+    }
+    // After the paste has landed in the box, and when leaving it.
+    textEl.addEventListener('paste', function () { setTimeout(importLinks, 0); });
+    textEl.addEventListener('blur', importLinks);
+
+    // ── Ask rows ─────────────────────────────────────────────────────────
+    function askSlotList(a) { return SLOTS.filter(function (sl) { return a.slots[sl]; }); }
+
+    // How many of the ticked calendar slots an ask takes, for the mix count.
+    function askSlotsUsed(a) {
+        if (!a.every || !askSlotList(a).length) return 1;
+        var n = 0;
+        askSlotList(a).forEach(function (sl) {
+            calendar.forEach(function (d) { if (picked[d.date + '|' + sl]) n++; });
+        });
+        return n || 1;
+    }
+
+    function askText(a) {
+        var t = a.title + (a.recipeId ? ' (saved recipe)' : '');
+        var sl = askSlotList(a).map(function (x) { return SLOT_LABELS[x].toLowerCase(); });
+        if (sl.length) t += a.every ? ' - every ' + sl.join(' and every ') : ' - for ' + sl.join(' or ');
+        if (a.note) t += ' - "' + a.note + '"';
+        return t;
+    }
+
+    // addAsk takes the server's shape ({recipe_id, title, slots[], every_day,
+    // note}) and adds one row, unless that recipe is already there.
+    function addAsk(src, opts) {
+        opts = opts || {};
+        var a = {
+            recipeId: src.recipe_id || 0,
+            title: src.title || '',
+            slots: {},
+            every: !!src.every_day,
+            note: src.note || '',
+            remember: !!opts.remember,
+        };
+        (src.slots || []).forEach(function (sl) { if (SLOT_LABELS[sl]) a.slots[sl] = true; });
+        if (!a.title) return null;
+        if (a.recipeId && selected[a.recipeId]) return selected[a.recipeId];
+        asks.push(a);
+        if (a.recipeId) selected[a.recipeId] = a;
+        return a;
+    }
+
+    function removeAsk(a) {
+        asks = asks.filter(function (x) { return x !== a; });
+        if (a.recipeId) delete selected[a.recipeId];
+        renderSelected();
+        renderList(lastRows);
+    }
+
+    function hidden(name, value) {
+        var inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = name;
+        inp.value = value;
+        return inp;
+    }
+
+    function tplIcon(id) { return document.getElementById(id).innerHTML; }
+
+    function toggle(label, on, onChange) {
+        var wrap = document.createElement('label');
+        wrap.className = 'toggle-wrap toggle-wrap--sm';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = on;
+        cb.addEventListener('change', function () { onChange(cb.checked); });
+        var track = document.createElement('span');
+        track.className = 'toggle-track';
+        var txt = document.createElement('span');
+        txt.className = 'toggle-label';
+        txt.textContent = label;
+        wrap.appendChild(cb);
+        wrap.appendChild(track);
+        wrap.appendChild(txt);
+        return wrap;
+    }
+
     function renderSelected() {
         selectedRow.innerHTML = '';
-        Object.keys(selected).forEach(function (id) {
-            var chip = document.createElement('span');
-            chip.className = 'chip';
-            chip.textContent = selected[id];
+        asks.forEach(function (a) {
+            var li = document.createElement('li');
+            li.className = 'ask-row';
 
-            var hidden = document.createElement('input');
-            hidden.type = 'hidden';
-            hidden.name = 'recipe_ids';
-            hidden.value = id;
-            chip.appendChild(hidden);
-
+            var head = document.createElement('div');
+            head.className = 'ask-row__head';
+            var ic = document.createElement('span');
+            ic.className = 'ask-row__icon';
+            ic.innerHTML = tplIcon(a.recipeId ? 'ask-icon-recipe' : 'ask-icon-note');
+            var name = document.createElement('strong');
+            name.className = 'ask-row__title';
+            name.textContent = a.title; // user input: textContent only
+            head.appendChild(ic);
+            head.appendChild(name);
+            if (a.remember) {
+                var pin = document.createElement('span');
+                pin.className = 'badge badge-muted ask-row__every-week';
+                pin.innerHTML = tplIcon('ask-icon-pin');
+                pin.appendChild(document.createTextNode(' Every week'));
+                head.appendChild(pin);
+            }
             var rm = document.createElement('button');
             rm.type = 'button';
-            rm.className = 'chip__remove';
-            rm.setAttribute('aria-label', 'Remove ' + selected[id]);
+            rm.className = 'chip__remove ask-row__remove';
+            rm.setAttribute('aria-label', 'Remove ' + a.title);
             rm.textContent = '×';
-            rm.addEventListener('click', function () {
-                delete selected[id];
-                renderSelected();
-                renderList(lastRows);
-            });
-            chip.appendChild(rm);
+            rm.addEventListener('click', function () { removeAsk(a); });
+            head.appendChild(rm);
+            li.appendChild(head);
 
-            selectedRow.appendChild(chip);
+            var opts = document.createElement('div');
+            opts.className = 'ask-row__opts';
+            var slotsWrap = document.createElement('span');
+            slotsWrap.className = 'ask-row__slots';
+            slotsWrap.setAttribute('role', 'group');
+            slotsWrap.setAttribute('aria-label', 'Which meal for ' + a.title);
+            SLOTS.forEach(function (sl) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'ask-slot slot--' + sl + (a.slots[sl] ? ' is-picked' : '');
+                b.setAttribute('aria-pressed', a.slots[sl] ? 'true' : 'false');
+                b.innerHTML = slotIcon(sl);
+                b.appendChild(document.createTextNode(SLOT_LABELS[sl]));
+                b.addEventListener('click', function () {
+                    if (a.slots[sl]) delete a.slots[sl]; else a.slots[sl] = true;
+                    renderSelected();
+                });
+                slotsWrap.appendChild(b);
+            });
+            opts.appendChild(slotsWrap);
+            var every = toggle('Every day', a.every, function (on) { a.every = on; renderSelected(); });
+            if (!askSlotList(a).length) {
+                every.querySelector('input').disabled = true;
+                every.title = 'Pick breakfast, lunch or dinner first';
+            }
+            opts.appendChild(every);
+            if (canOwn) opts.appendChild(toggle('Remember every week', a.remember, function (on) { a.remember = on; renderSelected(); }));
+            li.appendChild(opts);
+
+            var note = document.createElement('input');
+            note.type = 'text';
+            note.className = 'field-input ask-row__note';
+            note.maxLength = 300;
+            note.placeholder = hasLLM ? 'Note for the planner (optional), e.g. "scrambled, with toast"' : 'Note (optional)';
+            note.setAttribute('aria-label', 'Note for ' + a.title);
+            note.value = a.note;
+            note.addEventListener('input', function () { a.note = note.value; noteInput.value = note.value; });
+            li.appendChild(note);
+
+            // The form fields, index-aligned across rows (parseMealAsks).
+            li.appendChild(hidden('ask_recipe_id', a.recipeId ? String(a.recipeId) : ''));
+            li.appendChild(hidden('ask_title', a.title));
+            li.appendChild(hidden('ask_slots', askSlotList(a).join(',')));
+            li.appendChild(hidden('ask_every', a.every && askSlotList(a).length ? '1' : '0'));
+            var noteInput = hidden('ask_note', a.note);
+            li.appendChild(noteInput);
+            li.appendChild(hidden('ask_remember', a.remember ? '1' : '0'));
+            if (a.recipeId) li.appendChild(hidden('recipe_ids', String(a.recipeId)));
+
+            selectedRow.appendChild(li);
         });
+    }
+
+    var askAddTitle = document.getElementById('ask-add-title');
+    function addNamedAsk() {
+        var t = askAddTitle.value.trim();
+        if (!t) { askAddTitle.focus(); return; }
+        addAsk({ title: t });
+        askAddTitle.value = '';
+        renderSelected();
+        if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
+    }
+    document.getElementById('ask-add-btn').addEventListener('click', addNamedAsk);
+    askAddTitle.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); addNamedAsk(); }
+    });
+
+    // The household's "every week" rules arrive with the preview, once per
+    // opening of the dialog.
+    var standingLoaded = false;
+    function loadStanding(list) {
+        if (standingLoaded) return;
+        standingLoaded = true;
+        (list || []).forEach(function (a) { addAsk(a, { remember: true }); });
+        renderSelected();
+        renderList(lastRows);
     }
 
     var lastRows = [];
@@ -788,10 +1272,10 @@
             btn.addEventListener('click', function () {
                 var id = String(rc.id);
                 if (selected[id]) {
-                    delete selected[id];
-                } else {
-                    selected[id] = rc.title;
+                    removeAsk(selected[id]);
+                    return;
                 }
+                addAsk({ recipe_id: rc.id, title: rc.title });
                 renderSelected();
                 renderList(lastRows);
             });
@@ -821,19 +1305,15 @@
         var trigger = e.target.closest('[data-modal-open="must-include-modal"]');
         if (!trigger) return;
         weekInput.value = trigger.getAttribute('data-week') || '';
-        // Only offer "whole week or just the remaining days" when the trigger
-        // says today is mid-week (see dashPageData/planPageData.TodayMidWeek) -
-        // a future week hasn't started yet and a past one can't be generated
-        // at all, so the choice would be a no-op either way. Default to
-        // "remaining" (the LLM-call-saving option) whenever it's offered;
-        // otherwise the hidden field stays "full", the only sensible value.
-        var midWeek = trigger.getAttribute('data-mid-week') === 'true';
-        scopeField.hidden = !midWeek;
-        // "remaining" is always what's sent: the server ignores it for any
-        // week that isn't already underway, and the preview below corrects
-        // the choice's visibility if the trigger's own flag was out of date.
-        scopeChoices.forEach(function (r) { r.checked = r.value === 'remaining'; });
-        scopeInput.value = 'remaining';
+        // The calendar step replaced the old "whole week or just the
+        // remaining days" choice: the preview always lists the whole week
+        // and marks the days already past.
+        scopeInput.value = 'full';
+        calendarWeek = '';
+        standingLoaded = false;
+        picked = {};
+        slotPicker.innerHTML = '';
+        slotCount.textContent = '';
         rollOffer = null;
         preview = null;
         targetField.hidden = true;

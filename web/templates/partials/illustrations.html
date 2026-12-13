@@ -1,0 +1,105 @@
+{{/* Empty-state illustrations: small flat SVG scenes in place of a lone icon
+     on the pages people actually land on empty (no plan, nothing to shop
+     for, empty pantry, no recipes, no search hits).
+
+     Colours come from classes styled in components.css (.illo .i-*), which
+     read the theme tokens - so every theme, dark ones included, recolours
+     them. Decorative only: aria-hidden, the card's heading says what it
+     means.
+
+     Usage: <div class="skeleton-card__illo">{{template "illo-plan"}}</div> */}}
+
+{{define "illo-plan"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="64" rx="74" ry="50"/>
+  <rect class="i-surface i-edge" x="34" y="18" width="78" height="80" rx="8"/>
+  <rect class="i-accent" x="34" y="18" width="78" height="16" rx="8"/>
+  <rect class="i-accent" x="34" y="28" width="78" height="6"/>
+  <circle class="i-surface" cx="52" cy="26" r="3"/>
+  <circle class="i-surface" cx="94" cy="26" r="3"/>
+  <rect class="i-b" x="42" y="42" width="62" height="14" rx="4"/>
+  <rect class="i-l" x="42" y="60" width="62" height="14" rx="4"/>
+  <rect class="i-d" x="42" y="78" width="62" height="14" rx="4"/>
+  <circle class="i-bt" cx="50" cy="49" r="3.5"/>
+  <circle class="i-lt" cx="50" cy="67" r="3.5"/>
+  <circle class="i-dt" cx="50" cy="85" r="3.5"/>
+  <rect class="i-muted" x="58" y="47.5" width="30" height="3" rx="1.5"/>
+  <rect class="i-muted" x="58" y="65.5" width="38" height="3" rx="1.5"/>
+  <rect class="i-muted" x="58" y="83.5" width="24" height="3" rx="1.5"/>
+  <path class="i-steam" d="M124 58c-4-5 4-8 0-13M134 58c-4-5 4-8 0-13M144 58c-4-5 4-8 0-13"/>
+  <rect class="i-accent-dark" x="112" y="66" width="44" height="6" rx="3"/>
+  <path class="i-accent" d="M116 72h36v14a10 10 0 0 1-10 10h-16a10 10 0 0 1-10-10z"/>
+</svg>
+{{end}}
+
+{{define "illo-basket"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="66" rx="74" ry="48"/>
+  <path class="i-line" d="M58 54 L76 24 M110 54 L92 24"/>
+  <circle class="i-l" cx="66" cy="52" r="12"/>
+  <circle class="i-b" cx="84" cy="46" r="13"/>
+  <circle class="i-d" cx="102" cy="52" r="11"/>
+  <path class="i-lt-fill" d="M84 33c3-6 9-7 12-5-3 4-8 6-12 5z"/>
+  <path class="i-accent" d="M40 56h88l-9 42a6 6 0 0 1-6 5H55a6 6 0 0 1-6-5z"/>
+  <rect class="i-accent-dark" x="36" y="52" width="96" height="10" rx="5"/>
+  <path class="i-weave" d="M64 68v26M84 68v26M104 68v26"/>
+</svg>
+{{end}}
+
+{{define "illo-pantry"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="64" rx="74" ry="50"/>
+  <rect class="i-accent-dark" x="30" y="58" width="108" height="5" rx="2.5"/>
+  <rect class="i-accent-dark" x="30" y="96" width="108" height="5" rx="2.5"/>
+  <rect class="i-b i-edge" x="40" y="30" width="22" height="28" rx="5"/>
+  <rect class="i-bt-fill" x="38" y="25" width="26" height="7" rx="3"/>
+  <rect class="i-l i-edge" x="70" y="36" width="18" height="22" rx="5"/>
+  <rect class="i-lt-fill" x="68" y="31" width="22" height="7" rx="3"/>
+  <rect class="i-d i-edge" x="96" y="26" width="26" height="32" rx="5"/>
+  <rect class="i-dt-fill" x="94" y="21" width="30" height="7" rx="3"/>
+  <rect class="i-surface i-edge" x="46" y="70" width="30" height="26" rx="4"/>
+  <rect class="i-muted" x="52" y="80" width="18" height="3" rx="1.5"/>
+  <circle class="i-l" cx="98" cy="84" r="12"/>
+  <circle class="i-b" cx="118" cy="88" r="8"/>
+</svg>
+{{end}}
+
+{{define "illo-recipes"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="64" rx="74" ry="50"/>
+  <path class="i-accent" d="M30 34c18-6 36-6 54 4v62c-18-10-36-10-54-4z"/>
+  <path class="i-accent-dark" d="M138 34c-18-6-36-6-54 4v62c18-10 36-10 54-4z"/>
+  <path class="i-surface" d="M35 36c15-4 30-4 45 4v54c-15-7-30-7-45-3z"/>
+  <path class="i-surface" d="M133 36c-15-4-30-4-45 4v54c15-7 30-7 45-3z"/>
+  <rect class="i-muted" x="42" y="48" width="30" height="3" rx="1.5"/>
+  <rect class="i-muted" x="42" y="57" width="26" height="3" rx="1.5"/>
+  <rect class="i-muted" x="42" y="66" width="30" height="3" rx="1.5"/>
+  <rect class="i-muted" x="42" y="75" width="20" height="3" rx="1.5"/>
+  <circle class="i-b" cx="111" cy="60" r="14"/>
+  <circle class="i-bt" cx="111" cy="60" r="6"/>
+  <path class="i-line" d="M100 84h22"/>
+</svg>
+{{end}}
+
+{{define "illo-search"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="64" rx="74" ry="50"/>
+  <circle class="i-surface i-edge" cx="74" cy="66" r="34"/>
+  <circle class="i-bg" cx="74" cy="66" r="24"/>
+  <path class="i-line" d="M30 50v32M26 50v10M34 50v10M26 60h8"/>
+  <path class="i-line" d="M118 50v32M118 50c6 2 6 14 0 16"/>
+  <circle class="i-surface i-ring" cx="102" cy="48" r="14"/>
+  <path class="i-handle" d="M112 58l14 14"/>
+</svg>
+{{end}}
+
+{{define "illo-done"}}
+<svg class="illo" viewBox="0 0 168 120" aria-hidden="true" focusable="false">
+  <ellipse class="i-bg" cx="84" cy="64" rx="74" ry="50"/>
+  <circle class="i-accent" cx="84" cy="60" r="30"/>
+  <path class="i-check" d="M70 60l10 10 18-20"/>
+  <path class="i-spark-b" d="M38 34l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/>
+  <path class="i-spark-d" d="M132 30l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>
+  <path class="i-spark-l" d="M128 88l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>
+</svg>
+{{end}}

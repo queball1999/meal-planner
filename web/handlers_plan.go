@@ -18,6 +18,8 @@ import (
 	"goeat/middleware"
 	"goeat/plan"
 	"goeat/pricing"
+	"goeat/recipes"
+	"goeat/video"
 )
 
 // calendarSlot holds one cell in the 7-day × 3-slot calendar grid.
@@ -30,6 +32,9 @@ type calendarSlot struct {
 	Locked     bool
 	IsLeftover bool
 	IsEmpty    bool
+	// AskSave puts "Save to your recipes?" on the thumbs-up: the meal isn't
+	// in Recipes and the household's setting is db.SaveAIRecipesAsk.
+	AskSave bool
 	// Status is "cooking" | "eating_out" | "skipped" (db.Meal.Status) - the
 	// meal-card icons. Meaningless when IsEmpty.
 	Status string
@@ -471,6 +476,13 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 		shoppingLines, _ = s.store.ListShoppingListItems(ctx, p.ID)
 	}
 
+	askSave := false
+	if p != nil {
+		if prefs, _ := s.store.GetPreferences(ctx, p.HouseholdID); prefs != nil {
+			askSave = db.NormalizeSaveAIRecipes(prefs.SaveAIRecipes) == db.SaveAIRecipesAsk
+		}
+	}
+
 	// Build a map keyed by "date|slot" for fast calendar lookup.
 	mealMap := make(map[string]calendarSlot, len(meals))
 	for _, m := range meals {
@@ -492,6 +504,7 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 			Locked:     m.Locked,
 			IsLeftover: m.IsLeftover,
 			Status:     m.Status,
+			AskSave:    askSave && m.CatalogRecipeID == nil && !m.IsLeftover,
 		}
 	}
 
@@ -979,18 +992,17 @@ func (s *Server) resolveGenerateTarget(week, scope string, now time.Time) (gener
 
 // handlePlanGenerate starts a background generation job for the days
 // resolveGenerateTarget picks, then redirects to the progress screen.
+//
+// With no LLM configured the same dialog builds the plan from saved recipes
+// instead (plan.FillFromRecipes), synchronously, and lands on the plan.
 func (s *Server) handlePlanGenerate(w http.ResponseWriter, r *http.Request) {
-	if s.llmGen() == nil {
-		http.Error(w, "No LLM configured", http.StatusServiceUnavailable)
-		return
-	}
 	hh := middleware.HouseholdFromCtx(r)
 	if hh == nil {
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 		return
 	}
 
-	requested, recipes := s.buildRequestedMeals(r, hh.ID)
+	requested, pickedRecipes, asks := s.buildRequestedMeals(r, hh.ID)
 	target, err := s.resolveGenerateTarget(r.FormValue("week"), r.FormValue("scope"), time.Now())
 	switch {
 	case errors.Is(err, errGeneratePastWeek):
@@ -1008,16 +1020,33 @@ func (s *Server) handlePlanGenerate(w http.ResponseWriter, r *http.Request) {
 	// matches what the Pantry page says; on_hand_items/on_hand_text are the
 	// older name-only inputs, still honoured.
 	entries := parseOnHandEntries(r.Form["on_hand_name"], r.Form["on_hand_qty"], r.Form["on_hand_unit"])
+	if r.FormValue("replace_pantry") == "1" {
+		// "Replace my pantry with this list": last week's stock goes, so
+		// the plan and the shopping list only see what was just listed.
+		if err := s.store.DeleteAllPantryItemsForHousehold(r.Context(), hh.ID); err != nil {
+			log.Printf("plan generate: replace pantry household=%d: %v", hh.ID, err)
+		}
+	}
 	s.saveOnHandToPantry(r, hh.ID, entries)
 	other := parseOnHand(r.Form["on_hand_items"], r.FormValue("on_hand_text"))
 	onHand := parseOnHand(append(onHandLabels(entries), other...), "")
 
 	req := &db.PlanRequest{
-		Recipes:     recipes,
-		Text:        strings.TrimSpace(r.FormValue("must_include_text")),
+		Asks:        asks,
+		Recipes:     pickedRecipes,
+		Text:        typedAsks(r.FormValue("must_include_text")),
 		OnHandOther: other,
 		Scope:       "full",
 		Novelty:     parseNovelty(r.FormValue("novelty")),
+	}
+	if v := r.FormValue("save_recipes"); v != "" {
+		req.SaveRecipes = db.NormalizeSaveAIRecipes(v)
+	}
+	req.Slots = parsePlanSlots(r.Form["slot"], target.WeekStart)
+	if len(r.Form["slot"]) > 0 && len(req.Slots) == 0 {
+		s.setNotify(w, NotifyDanger, "Pick at least one meal in that week to plan.")
+		http.Redirect(w, r, "/plan?week="+target.WeekStart.Format("2006-01-02"), http.StatusSeeOther)
+		return
 	}
 	// The split the review step showed, so the plan is what it said.
 	if n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("saved_meals"))); err == nil && n >= 0 {
@@ -1030,8 +1059,103 @@ func (s *Server) handlePlanGenerate(w http.ResponseWriter, r *http.Request) {
 		req.OnHand = append(req.OnHand, db.PlanRequestOnHand{Name: e.Name, Quantity: e.Quantity, Unit: e.Unit})
 	}
 
+	// "Remember every week": the household's standing rules become exactly
+	// the rows ticked so. Owners only - they are household preferences.
+	if r.FormValue("asks_present") == "1" && middleware.CanOwn(r) {
+		rows, remember := parseMealAsks(r.Form)
+		var standing []db.MealAsk
+		for i, a := range rows {
+			if !remember[i] {
+				continue
+			}
+			if a.RecipeID != 0 {
+				rc, err := s.store.GetCatalogRecipe(r.Context(), a.RecipeID)
+				if err != nil || rc == nil || rc.HouseholdID != hh.ID {
+					continue
+				}
+				a.Title = rc.Title
+			}
+			standing = append(standing, a)
+		}
+		if err := s.store.SetStandingAsks(r.Context(), hh.ID, standing); err != nil {
+			log.Printf("plan generate: save standing asks household=%d: %v", hh.ID, err)
+		}
+	}
+
+	if s.llmGen() == nil {
+		s.fillPlanWithoutLLM(w, r, hh, target, req)
+		return
+	}
+
 	s.startPlanGenerationForWeek(hh.ID, target.WeekStart, target.FromDate, requested, onHand, req)
 	http.Redirect(w, r, "/plan/generate", http.StatusSeeOther)
+}
+
+// fillPlanWithoutLLM is handlePlanGenerate with no AI provider: the ticked
+// slots get saved recipes (plan.FillFromRecipes) and the shopping list is
+// built and priced in the background, as after a hand-filled meal.
+func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *db.Household, target generateTarget, req *db.PlanRequest) {
+	week := target.WeekStart.Format("2006-01-02")
+	res, err := plan.FillFromRecipes(r.Context(), s.store, hh.ID, target.WeekStart, target.FromDate, req, nil)
+	switch {
+	case errors.Is(err, plan.ErrNoRecipes):
+		s.setNotify(w, NotifyWarning, "You have no saved recipes to plan with yet. Add some on the Recipes page, or start the week empty with \"Plan it myself\".")
+		http.Redirect(w, r, "/recipes", http.StatusSeeOther)
+		return
+	case err != nil:
+		log.Printf("plan fill household=%d week=%s: %v", hh.ID, week, err)
+		s.setNotify(w, NotifyDanger, "Couldn't build that plan. Try again.")
+		http.Redirect(w, r, "/plan?week="+week, http.StatusSeeOther)
+		return
+	}
+	s.repriceInBackground(res.PlanID, hh, false)
+
+	msg := fmt.Sprintf("Planned %d %s from your saved recipes.", res.Filled, pluralize(res.Filled, "meal", "meals"))
+	if res.Kept > 0 {
+		msg += fmt.Sprintf(" Kept %d you already had.", res.Kept)
+	}
+	if res.Empty > 0 {
+		msg += fmt.Sprintf(" %d %s left empty - you ran out of recipes; add one to any empty slot.", res.Empty, pluralize(res.Empty, "slot was", "slots were"))
+	}
+	if len(res.Unmatched) > 0 {
+		msg += fmt.Sprintf(" No saved recipe matched %s, so %s skipped.", quotedList(res.Unmatched), pluralize(len(res.Unmatched), "it was", "they were"))
+	}
+	if strings.TrimSpace(req.Text) != "" {
+		msg += " Typed meals need an AI provider, so they were skipped - paste a recipe link instead to import it."
+	}
+	kind := NotifySuccess
+	if res.Empty > 0 {
+		kind = NotifyWarning
+	}
+	s.setNotify(w, kind, msg)
+	http.Redirect(w, r, "/plan?week="+week, http.StatusSeeOther)
+}
+
+// parsePlanSlots reads the calendar step's ticked meals ("2026-12-14|dinner")
+// for the week starting weekStart. Anything malformed, outside the week, or
+// repeated is dropped.
+func parsePlanSlots(raw []string, weekStart time.Time) []db.PlanSlot {
+	start := weekStart.Format("2006-01-02")
+	end := weekStart.AddDate(0, 0, 6).Format("2006-01-02")
+	seen := map[string]bool{}
+	var out []db.PlanSlot
+	for _, v := range raw {
+		date, slot, ok := strings.Cut(strings.TrimSpace(v), "|")
+		if !ok || date < start || date > end || seen[v] {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", date); err != nil {
+			continue
+		}
+		switch slot {
+		case "breakfast", "lunch", "dinner":
+		default:
+			continue
+		}
+		seen[v] = true
+		out = append(out, db.PlanSlot{Date: date, Slot: slot})
+	}
+	return out
 }
 
 // parseNovelty reads the generate dialog's "stick to what I know" / "try
@@ -1080,8 +1204,14 @@ func (s *Server) handlePlanGenerateMix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	days := int(target.WeekStart.AddDate(0, 0, 7).Sub(target.FromDate).Hours() / 24)
-	mix, err := plan.PreviewRecipeMix(r.Context(), s.store, hh.ID, days*3, max(0, asked), picked, novelty)
+	// meals is how many slots the calendar step ticked; without it, every
+	// slot from the first planned day on.
+	meals, _ := strconv.Atoi(q.Get("meals"))
+	if meals <= 0 {
+		days := int(target.WeekStart.AddDate(0, 0, 7).Sub(target.FromDate).Hours() / 24)
+		meals = days * 3
+	}
+	mix, err := plan.PreviewRecipeMix(r.Context(), s.store, hh.ID, meals, max(0, asked), picked, novelty)
 	if err != nil {
 		log.Printf("plan mix preview: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "couldn't work out the mix"})
@@ -1121,15 +1251,69 @@ func (s *Server) handlePlanGeneratePreview(w http.ResponseWriter, r *http.Reques
 	// What is already there for that week: a plan with meals is replaced
 	// (canceled, kept in history); anything else is nothing to lose.
 	replaces := ""
+	existingMeals := map[string]map[string]string{} // date -> slot -> title
 	if existing, _ := s.store.GetPlanByWeekStart(ctx, hh.ID, target.WeekStart.Format("2006-01-02")); existing != nil {
 		if meals, _ := s.store.ListMealsByPlan(ctx, existing.ID); len(meals) > 0 {
 			replaces = fmt.Sprintf("%d %s", len(meals), pluralize(len(meals), "meal", "meals"))
+			for _, m := range meals {
+				if existingMeals[m.Day] == nil {
+					existingMeals[m.Day] = map[string]string{}
+				}
+				existingMeals[m.Day][m.Slot] = m.Title
+			}
+		}
+	}
+
+	// The calendar step: every day of the week with what it already has. A
+	// day before today is "past" - unticked by default, still pickable.
+	today := now.UTC().Format("2006-01-02") // same "today" as resolveGenerateTarget
+	type calDay struct {
+		Date  string            `json:"date"`
+		Day   string            `json:"day"`   // "Mon"
+		Label string            `json:"label"` // "Dec 14"
+		Past  bool              `json:"past"`
+		Today bool              `json:"today"`
+		Meals map[string]string `json:"meals"`
+	}
+	cal := make([]calDay, 0, 7)
+	for i := 0; i < 7; i++ {
+		d := target.WeekStart.AddDate(0, 0, i)
+		date := d.Format("2006-01-02")
+		meals := existingMeals[date]
+		if meals == nil {
+			meals = map[string]string{}
+		}
+		cal = append(cal, calDay{Date: date, Day: d.Format("Mon"), Label: d.Format("Jan 2"),
+			Past: date < today, Today: date == today, Meals: meals})
+	}
+
+	saveAI := db.SaveAIRecipesAsk
+	standing := []db.MealAsk{}
+	if prefs, _ := s.store.GetPreferences(ctx, hh.ID); prefs != nil {
+		saveAI = db.NormalizeSaveAIRecipes(prefs.SaveAIRecipes)
+		for _, a := range prefs.StandingAsks {
+			// A rule for a recipe deleted since loses its recipe but keeps
+			// its name, so it still reads (and still asks the model).
+			if a.RecipeID != 0 {
+				if rc, _ := s.store.GetCatalogRecipe(ctx, a.RecipeID); rc != nil && rc.HouseholdID == hh.ID {
+					a.Title = rc.Title
+				} else {
+					a.RecipeID = 0
+				}
+			}
+			standing = append(standing, a)
 		}
 	}
 
 	curStart, curEnd := plan.WeekBounds(now, s.cfg.WeekStartDay)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
+		"ok": true,
+		// The household's "save new dishes to Recipes" setting, which the
+		// review step shows and can override for this one plan.
+		"save_ai_recipes": saveAI,
+		"calendar":        cal,
+		// The "every week" rules, preloaded as ask rows.
+		"standing":   standing,
 		"week_start": target.WeekStart.Format("2006-01-02"),
 		"week_label": target.WeekStart.Format("Mon Jan 2") + " – " + weekEnd.Format("Mon Jan 2"),
 		"from_label": target.FromDate.Format("Mon Jan 2"),
@@ -1156,6 +1340,7 @@ type planRequestView struct {
 	Text      string                 `json:"text"`
 	OnHand    []db.PlanRequestOnHand `json:"on_hand"`
 	Other     []string               `json:"on_hand_other"`
+	Asks      []db.MealAsk           `json:"asks"`
 	Scope     string                 `json:"scope"`
 	// Novelty is the slider as it was set, 0-1; nil for a request saved
 	// before it existed.
@@ -1178,6 +1363,7 @@ func (s *Server) planRequestView(ctx context.Context, householdID, planID int64,
 		Text:      req.Text,
 		OnHand:    req.OnHand,
 		Other:     req.OnHandOther,
+		Asks:      req.Asks,
 		Scope:     req.Scope,
 		Novelty:   req.Novelty,
 	}
@@ -1278,26 +1464,70 @@ func (s *Server) handlePlanRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildRequestedMeals reads the generate form's "meals you want to eat this
-// week" inputs - recipe_ids (checked from the picker) and must_include_text
-// (one free-typed request per line) - and turns them into prompt-ready
-// strings for plan.GenerateForWeek's requested param. A recipe is rendered
-// with its full ingredient list so the LLM reproduces it rather than
-// reinventing something similar; a bad/foreign recipe_id is silently
-// skipped rather than failing the whole generation. The recipes that were
-// used come back as well, for the saved copy of the request (db.PlanRequest).
-func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]string, []db.PlanRequestRecipe) {
+// week" inputs - the ask rows (parseMealAsks: a picked recipe or a named
+// meal, with its slots, every-day flag and note), recipe_ids (older form: a
+// pick with nothing else said) and must_include_text (one free-typed request
+// per line) - and turns them into prompt-ready strings for
+// plan.GenerateForWeek's requested param. A recipe is rendered with its full
+// ingredient list so the LLM reproduces it rather than reinventing something
+// similar; a bad/foreign recipe id is silently skipped rather than failing
+// the whole generation. An ask plan.PinAsks places by code gets no line.
+// The recipes and asks that were used come back as well, for the saved copy
+// of the request (db.PlanRequest).
+func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]string, []db.PlanRequestRecipe, []db.MealAsk) {
 	ctx := r.Context()
 	_ = r.ParseForm()
 
-	var out []string
-	var picked []db.PlanRequestRecipe
-	for _, idStr := range r.Form["recipe_ids"] {
-		id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
-		if err != nil {
+	asks, _ := parseMealAsks(r.Form)
+	var typed []string
+	for _, line := range strings.Split(r.FormValue("must_include_text"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		rec, err := s.store.GetCatalogRecipe(ctx, id)
+		// A recipe link the dialog didn't get to import first (it does that
+		// as the link is pasted): import it now and ask for it like a pick.
+		if id, ok := s.importRecipeLink(r, householdID, line); ok {
+			asks = append(asks, db.MealAsk{RecipeID: id})
+			continue
+		}
+		typed = append(typed, line)
+	}
+	inAsks := map[int64]bool{}
+	for _, a := range asks {
+		if a.RecipeID != 0 {
+			inAsks[a.RecipeID] = true
+		}
+	}
+	for _, idStr := range r.Form["recipe_ids"] {
+		id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+		if err != nil || inAsks[id] {
+			continue
+		}
+		inAsks[id] = true
+		asks = append(asks, db.MealAsk{RecipeID: id})
+	}
+
+	var out []string
+	var picked []db.PlanRequestRecipe
+	kept := asks[:0]
+	for _, a := range asks {
+		if a.RecipeID == 0 {
+			if a.Title == "" {
+				continue
+			}
+			kept = append(kept, a)
+			out = append(out, a.Title+plan.AskPlacement(a)+plan.AskNote(a))
+			continue
+		}
+		rec, err := s.store.GetCatalogRecipe(ctx, a.RecipeID)
 		if err != nil || rec == nil || rec.HouseholdID != householdID {
+			continue
+		}
+		a.Title = rec.Title
+		kept = append(kept, a)
+		picked = append(picked, db.PlanRequestRecipe{ID: rec.ID, Title: rec.Title})
+		if plan.AskPinned(a) {
 			continue
 		}
 		desc := rec.Title
@@ -1308,17 +1538,97 @@ func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]stri
 			}
 			desc += " - ingredients: " + strings.Join(parts, ", ")
 		}
-		out = append(out, desc+" (an existing recipe the household picked - use it as specified rather than inventing a substitute)")
-		picked = append(picked, db.PlanRequestRecipe{ID: rec.ID, Title: rec.Title})
+		out = append(out, desc+" (an existing recipe the household picked - use it as specified rather than inventing a substitute)"+
+			plan.AskPlacement(a)+plan.AskNote(a))
 	}
 
-	for _, line := range strings.Split(r.FormValue("must_include_text"), "\n") {
+	out = append(out, typed...)
+	return out, picked, kept
+}
+
+// typedAsks is the typed box minus its recipe links (buildRequestedMeals
+// imports those as picks), as the request saves it.
+func typedAsks(text string) string {
+	var keep []string
+	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" {
-			out = append(out, line)
+		if line == "" || strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
+			continue
 		}
+		keep = append(keep, line)
 	}
-	return out, picked
+	return strings.Join(keep, "\n")
+}
+
+// importRecipeLink imports line as a recipe when it is a web link (not a
+// video link - those import in the background on the Recipes page), and
+// returns the recipe's id. ok is false for anything that isn't a link or
+// didn't import.
+func (s *Server) importRecipeLink(r *http.Request, householdID int64, line string) (int64, bool) {
+	u, err := url.ParseRequestURI(line)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || video.IsVideoURL(line) {
+		return 0, false
+	}
+	ctx := r.Context()
+	if cr, err := recipes.FindBySource(ctx, s.store, householdID, line); err == nil && cr != nil {
+		return cr.ID, true
+	}
+	id, err := recipes.Import(ctx, s.store, householdID, line, s.imageDir)
+	var dup *recipes.DuplicateError
+	switch {
+	case errors.As(err, &dup):
+		return dup.ID, true
+	case err != nil:
+		log.Printf("plan generate: import %q: %v", line, err)
+		return 0, false
+	}
+	return id, true
+}
+
+// maxMealAsks caps the ask rows, for the same reason as maxOnHandItems.
+const maxMealAsks = 40
+
+// parseMealAsks reads the generate dialog's ask rows. Each row posts all of
+// ask_recipe_id, ask_title, ask_slots (comma-separated), ask_every (1/0),
+// ask_note and ask_remember (1/0), so the lists line up by index. Unknown
+// slots are dropped, and every-day without a slot means nothing. remember is
+// index-aligned with the asks returned.
+func parseMealAsks(form url.Values) (asks []db.MealAsk, remember []bool) {
+	ids, titles := form["ask_recipe_id"], form["ask_title"]
+	slots, every, notes, rem := form["ask_slots"], form["ask_every"], form["ask_note"], form["ask_remember"]
+	at := func(list []string, i int) string {
+		if i < len(list) {
+			return strings.TrimSpace(list[i])
+		}
+		return ""
+	}
+	n := max(len(ids), len(titles))
+	var out []db.MealAsk
+	for i := 0; i < n && len(out) < maxMealAsks; i++ {
+		a := db.MealAsk{Title: truncateRunes(at(titles, i), 120), Note: truncateRunes(at(notes, i), 300)}
+		a.RecipeID, _ = strconv.ParseInt(at(ids, i), 10, 64)
+		for _, sl := range strings.Split(at(slots, i), ",") {
+			switch sl = strings.TrimSpace(sl); sl {
+			case "breakfast", "lunch", "dinner":
+				a.Slots = append(a.Slots, sl)
+			}
+		}
+		a.EveryDay = at(every, i) == "1" && len(a.Slots) > 0
+		if a.RecipeID == 0 && a.Title == "" {
+			continue
+		}
+		out = append(out, a)
+		remember = append(remember, at(rem, i) == "1")
+	}
+	return out, remember
+}
+
+// truncateRunes cuts s to at most n characters, on a character boundary.
+func truncateRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
 
 // maxOnHandItems caps the "already in the fridge" list. It goes into the

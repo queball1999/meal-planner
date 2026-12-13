@@ -87,6 +87,9 @@ type instoreLine struct {
 	Checked  bool
 	InPantry bool
 	Store    string
+	// Meals are the recipes this line is bought for, the same tags the
+	// planning list shows, so a shopper knows what an odd item is for.
+	Meals []mealTag
 }
 
 // instoreAisle is one section of the shop.
@@ -144,6 +147,7 @@ func (s *Server) handleInStore(w http.ResponseWriter, r *http.Request) {
 		unitByItem[it.ID] = it.StockUnit
 	}
 	prefs, _ := s.store.GetPreferences(ctx, hh.ID)
+	mealRefs, _ := s.store.ListMealTitlesByIngredientID(ctx, p.ID)
 
 	data := instorePageData{HasPlan: true, WeekStart: p.WeekStart}
 
@@ -196,6 +200,7 @@ func (s *Server) handleInStore(w http.ResponseWriter, r *http.Request) {
 			Price:   fmt.Sprintf("$%.2f", float64(ln.LineTotalCents)/100),
 			Checked: ln.Checked,
 			Store:   store,
+			Meals:   mealTagsFor(ln.MealIngredientRefs, mealRefs),
 		})
 		if !ln.Checked {
 			b.aisle.Remaining++

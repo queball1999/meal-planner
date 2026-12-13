@@ -1,0 +1,295 @@
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand"
+	"strings"
+	"time"
+
+	"goeat/db"
+)
+
+// FillResult is what FillFromRecipes did.
+type FillResult struct {
+	PlanID int64
+	Filled int // slots given a saved recipe
+	Empty  int // ticked slots left empty: not enough saved recipes
+	Kept   int // meals carried over from the plan this one replaces
+	// Unmatched are named meals ("Eggs") no saved recipe's title matched, so
+	// nothing could be planned for them without a model.
+	Unmatched []string
+}
+
+// ErrNoRecipes is returned when the household has no saved recipe the plan
+// could use, so there is nothing to fill a slot with.
+var ErrNoRecipes = errors.New("no saved recipes to plan with")
+
+// FillFromRecipes is plan generation without an LLM: the generate dialog's
+// ticked slots (req.Slots; every slot from fromDate on when empty) are filled
+// from the household's saved recipes. Recipes picked in the dialog go in
+// first, then the rest come from every saved recipe that fits the household
+// (usableRecipes: allergies, diet, nothing disliked), each used at most once
+// a week. A recipe tagged for a slot ("breakfast", "lunch", "dinner") is
+// preferred for that slot. Typed asks need a model and are ignored here.
+//
+// Like a generated plan, this replaces the week's plan (the old one is
+// canceled and kept in history) and carries over every meal in a slot that
+// wasn't ticked. Slots left over when the recipes run out stay empty, to be
+// filled by hand.
+func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, weekStart, fromDate time.Time, req *db.PlanRequest, rnd *rand.Rand) (*FillResult, error) {
+	hh, err := store.GetHousehold(ctx, householdID)
+	if err != nil || hh == nil {
+		return nil, fmt.Errorf("household not configured: %v", err)
+	}
+	profile, err := Resolve(ctx, store, householdID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve preferences: %w", err)
+	}
+	if rnd == nil {
+		rnd = rand.New(rand.NewSource(time.Now().UnixNano()))
+	}
+
+	targets := FullTargets(daysFrom(weekStart, fromDate))
+	if req != nil && len(req.Slots) > 0 {
+		targets = TargetsFromSlots(weekStart, req.Slots)
+	}
+	if targets.Count() == 0 {
+		return nil, errors.New("no meals in that week were picked to plan")
+	}
+
+	kept, _, keptTitles := keptMeals(ctx, store, householdID, weekStart, targets)
+	if req == nil || len(req.Slots) == 0 {
+		// The old remaining-days behaviour: nothing is carried over.
+		kept, keptTitles = nil, nil
+	}
+
+	// A named meal with no recipe behind it ("Eggs") is matched to a saved
+	// recipe by title - there is no model here to write one.
+	var asks []db.MealAsk
+	var unmatched []string
+	if req != nil {
+		all, _ := store.ListCatalogRecipes(ctx, householdID)
+		all = db.ExcludeLeftoverRecipes(all)
+		for _, a := range req.Asks {
+			if a.RecipeID == 0 {
+				if rc := matchRecipeTitle(all, a.Title); rc != nil {
+					a.RecipeID, a.Title = rc.ID, rc.Title
+				} else {
+					unmatched = append(unmatched, a.Title)
+					continue
+				}
+			}
+			asks = append(asks, a)
+		}
+	}
+	var pins []Pin
+	pins, targets = PinAsks(weekStart, targets, asks)
+
+	// Picked recipes, each with the slots its ask named (none: any).
+	picked := map[int64]bool{}
+	var first []*db.CatalogRecipe
+	firstSlots := map[int64][]string{}
+	if req != nil {
+		for _, p := range pins {
+			picked[p.RecipeID] = true
+		}
+		var ids []int64
+		for _, a := range asks {
+			if a.RecipeID != 0 && !AskPinned(a) {
+				ids = append(ids, a.RecipeID)
+				firstSlots[a.RecipeID] = a.Slots
+			}
+		}
+		for _, rc := range req.Recipes {
+			ids = append(ids, rc.ID)
+		}
+		for _, id := range ids {
+			cr, err := store.GetCatalogRecipe(ctx, id)
+			if err != nil || cr == nil || cr.HouseholdID != householdID || picked[cr.ID] {
+				continue
+			}
+			picked[cr.ID] = true
+			first = append(first, cr)
+		}
+	}
+	pool, err := usableRecipes(ctx, store, householdID, profile, picked)
+	if err != nil {
+		return nil, fmt.Errorf("list saved recipes: %w", err)
+	}
+	rnd.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	fresh := pool[:0]
+	for _, rc := range pool {
+		if !keptTitles[strings.ToLower(strings.TrimSpace(rc.Title))] {
+			fresh = append(fresh, rc)
+		}
+	}
+	if len(first) == 0 && len(fresh) == 0 && len(pins) == 0 {
+		return nil, ErrNoRecipes
+	}
+
+	// Slots in week order, so "first come" means earliest in the week.
+	type slotRef struct{ date, slot string }
+	var open []slotRef
+	for i := 0; i < 7; i++ {
+		d := weekStart.AddDate(0, 0, i)
+		day := strings.ToLower(d.Weekday().String())
+		for _, sl := range []string{"breakfast", "lunch", "dinner"} {
+			if targets.Has(day, sl) {
+				open = append(open, slotRef{d.Format("2006-01-02"), sl})
+			}
+		}
+	}
+	assign := map[slotRef]*db.CatalogRecipe{}
+	// place puts rc in its best free slot scoring at least min: 3 a slot it
+	// is tagged for, 2 a lunch/dinner for an untagged recipe, 1 a breakfast
+	// for one (dinner recipes rarely make a breakfast), 0 a slot it is
+	// tagged against. Earliest slot wins a tie.
+	place := func(rc *db.CatalogRecipe, min int) bool {
+		tags := recipeSlotTags(rc)
+		if want := firstSlots[rc.ID]; len(want) > 0 {
+			// The household said where it goes: that beats any tag.
+			tags = map[string]bool{}
+			for _, sl := range want {
+				tags[strings.ToLower(sl)] = true
+			}
+		}
+		best, bestScore := -1, -1
+		for i, s := range open {
+			if assign[s] != nil {
+				continue
+			}
+			score := 0
+			switch {
+			case tags[s.slot]:
+				score = 3
+			case len(tags) > 0:
+				score = 0
+			case s.slot == "breakfast":
+				score = 1
+			default:
+				score = 2
+			}
+			if score > bestScore {
+				best, bestScore = i, score
+			}
+		}
+		if best < 0 || bestScore < min {
+			return false
+		}
+		assign[open[best]] = rc
+		return true
+	}
+	// What was picked always goes in. Then slot-tagged recipes take their
+	// own slots, before untagged ones fill what's left.
+	for _, rc := range first {
+		place(rc, 0)
+	}
+	for _, rc := range fresh {
+		if recipeHasSlotTag(rc) {
+			place(rc, 3)
+		}
+	}
+	for _, rc := range fresh {
+		if !recipeHasSlotTag(rc) {
+			place(rc, 1)
+		}
+	}
+
+	week := weekStart.Format("2006-01-02")
+	p, err := store.CreatePlan(ctx, db.CreatePlanParams{
+		HouseholdID: householdID,
+		WeekStart:   week,
+		WeekEnd:     weekStart.AddDate(0, 0, 6).Format("2006-01-02"),
+		BudgetCents: hh.WeeklyBudgetCents,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create plan: %w", err)
+	}
+	if req != nil {
+		if err := store.SetPlanRequest(ctx, p.ID, *req); err != nil {
+			log.Printf("plan: fill: save request for plan %d: %v", p.ID, err)
+		}
+	}
+	if err := store.CancelOtherPlansForWeek(ctx, householdID, week, p.ID); err != nil {
+		log.Printf("plan: fill: cancel superseded plans: %v", err)
+	}
+	seedPlanDays(ctx, store, p.ID, weekStart, hh.HouseholdSize, profile.Members)
+
+	res := &FillResult{PlanID: p.ID, Kept: len(kept), Unmatched: unmatched}
+	portions := float64(profile.TotalPortions(hh.HouseholdSize))
+	placed := materializePins(ctx, store, householdID, p.ID, pins, portions)
+	res.Filled += placed
+	res.Empty += len(pins) - placed
+	for _, s := range open {
+		rc := assign[s]
+		if rc == nil {
+			res.Empty++
+			continue
+		}
+		dayPortions := portions
+		if day, _ := store.GetPlanDay(ctx, p.ID, s.date); day != nil && day.Portions > 0 {
+			dayPortions = day.Portions
+		}
+		if _, err := MaterializeRecipe(ctx, store, MaterializeParams{
+			PlanID: p.ID, HouseholdID: householdID, CatalogRecipeID: rc.ID,
+			Date: s.date, Slot: s.slot, Portions: dayPortions,
+		}); err != nil {
+			log.Printf("plan: fill %s %s with recipe %d: %v", s.date, s.slot, rc.ID, err)
+			res.Empty++
+			continue
+		}
+		res.Filled++
+	}
+	copyMeals(ctx, store, p.ID, kept)
+
+	if err := store.UpdatePlanStatus(ctx, p.ID, "ready"); err != nil {
+		return res, fmt.Errorf("update plan status: %w", err)
+	}
+	return res, nil
+}
+
+// slotTags maps a recipe tag onto the slot it suggests.
+var slotTags = map[string]string{
+	"breakfast": "breakfast", "brunch": "breakfast",
+	"lunch":  "lunch",
+	"dinner": "dinner", "supper": "dinner", "main": "dinner", "main course": "dinner", "entree": "dinner",
+}
+
+func recipeSlotTags(rc *db.CatalogRecipe) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range rc.Tags {
+		if sl, ok := slotTags[strings.ToLower(strings.TrimSpace(t))]; ok {
+			out[sl] = true
+		}
+	}
+	return out
+}
+
+// recipeHasSlotTag reports whether rc names any slot at all - one that does
+// is kept out of the others (pancakes don't become dinner).
+func recipeHasSlotTag(rc *db.CatalogRecipe) bool { return len(recipeSlotTags(rc)) > 0 }
+
+// matchRecipeTitle finds the saved recipe a typed meal name means: the same
+// title (any case), else the shortest title containing it as whole words
+// ("eggs" -> "Scrambled Eggs" rather than "Eggs Benedict with Smoked
+// Salmon"). nil when nothing matches.
+func matchRecipeTitle(all []*db.CatalogRecipe, name string) *db.CatalogRecipe {
+	want := strings.ToLower(strings.TrimSpace(name))
+	if want == "" {
+		return nil
+	}
+	var best *db.CatalogRecipe
+	for _, rc := range all {
+		title := strings.ToLower(strings.TrimSpace(rc.Title))
+		if title == want {
+			return rc
+		}
+		if strings.Contains(" "+title+" ", " "+want+" ") && (best == nil || len(rc.Title) < len(best.Title)) {
+			best = rc
+		}
+	}
+	return best
+}

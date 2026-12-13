@@ -68,7 +68,7 @@
                     <a href="/plan/generate" class="btn-icon" title="View generation progress" aria-label="View generation progress">{{icon "autorenew"}}</a>
                     {{else if eq .Status "ready"}}
                     <a href="/plan?plan_id={{.ID}}" class="btn-icon" title="{{if .Canceled}}View archived plan{{else}}View plan{{end}}" aria-label="View plan">{{icon "calendar"}}</a>
-                    {{else if and .CanRegenerate $.Data.HasLLM}}
+                    {{else if .CanRegenerate}}
                     <button type="button" class="btn-icon" data-modal-open="must-include-modal" data-requires="edit"
                             data-week="{{.WeekStart}}" data-mid-week="{{.TodayMidWeek}}" data-reuse-plan="{{.ID}}"
                             title="Retry generating this plan" aria-label="Retry generating this plan">{{icon "autorenew"}}</button>
@@ -89,7 +89,7 @@
 </div>
 {{else}}
 <div class="skeleton-card">
-    <div class="skeleton-card__icon" aria-hidden="true">{{icon "calendar"}}</div>
+    <div class="skeleton-card__illo">{{template "illo-plan"}}</div>
     <h2 class="skeleton-card__title">No plans found</h2>
     <p class="skeleton-card__body">
         {{if or .Data.From .Data.To}}
@@ -102,6 +102,6 @@
 </div>
 {{end}}
 
-{{if .Data.HasLLM}}{{template "partials/must_include_modal.html" .}}{{end}}
+{{template "partials/must_include_modal.html" .}}
 {{template "partials/history_detail_modal.html" .}}
 {{end}}

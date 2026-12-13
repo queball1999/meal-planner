@@ -125,6 +125,19 @@
   color: var(--text-muted);
 }
 
+/* Which recipes the line is for. Small, and dimmed with the row once it is in
+   the trolley, so they inform without competing with the name. */
+.instore-row__meals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+
+.instore-row__meals .badge {
+  font-size: var(--text-xs);
+}
+
 .instore-row__price {
   flex: 0 0 auto;
   font-weight: var(--weight-semi);
