@@ -109,7 +109,7 @@
 
     <div class="slot-toolbar">
       <button type="button" class="btn btn-secondary btn-sm" id="ask-browse" aria-pressed="false">{{icon "book"}} Browse my recipes</button>
-      <button type="button" class="btn btn-secondary btn-sm" id="must-include-reuse-btn" hidden>{{icon "history"}} Reuse an earlier request</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="must-include-reuse-btn" aria-pressed="false" hidden>{{icon "history"}} Reuse an earlier request</button>
     </div>
     <div class="field" id="must-include-reuse-field" hidden>
       <select class="field-input" id="must-include-reuse" aria-label="Reuse an earlier request">
@@ -920,7 +920,11 @@
     var reuseField = document.getElementById('must-include-reuse-field');
     var reuseSel = document.getElementById('must-include-reuse');
     var reuseBtn = document.getElementById('must-include-reuse-btn');
-    reuseBtn.addEventListener('click', function () { reuseField.hidden = !reuseField.hidden; });
+    function showReuse(on) {
+        reuseField.hidden = !on;
+        reuseBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    reuseBtn.addEventListener('click', function () { showReuse(reuseField.hidden); });
     var reusable = {}; // plan id -> request, as GET /plan/requests returned it
 
     function clearRequest() {
@@ -972,7 +976,7 @@
         reusable = {};
         reuseSel.length = 1; // keep "Start fresh"
         reuseSel.value = '';
-        reuseField.hidden = true;
+        showReuse(false);
         reuseBtn.hidden = true;
         fetch('/plan/requests', { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
@@ -993,7 +997,7 @@
             .then(function (req) {
                 if (!req) return;
                 reuseSel.value = String(req.plan_id);
-                reuseField.hidden = false;
+                showReuse(true);
                 applyRequest(req);
             })
             .catch(function () {});
@@ -1341,6 +1345,8 @@
         scopeInput.value = 'full';
         calendarWeek = '';
         standingLoaded = false;
+        browsing = false;
+        browseBtn.setAttribute('aria-pressed', 'false');
         picked = {};
         slotPicker.innerHTML = '';
         slotCount.textContent = '';

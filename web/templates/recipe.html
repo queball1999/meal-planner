@@ -44,7 +44,11 @@
     <section class="card recipe-card recipe-card--ingredients">
         <h2 class="recipe-card__title">Ingredients</h2>
         {{if .Data.Ingredients}}
-        <ul class="recipe-ingredients">
+        {{/* Line quantities up in a column only when every line has one; a
+             recipe whose amounts are written into the names ("5lb potatoes")
+             would otherwise indent just the odd parsed line. */}}
+        {{$cols := true}}{{range .Data.Ingredients}}{{if not (or .Quantity .Unit)}}{{$cols = false}}{{end}}{{end}}
+        <ul class="recipe-ingredients{{if $cols}} recipe-ingredients--cols{{end}}">
             {{range .Data.Ingredients}}
             <li class="recipe-ingredients__item">
                 {{if or .Quantity .Unit}}<span class="recipe-ingredients__qty">{{if .Quantity}}{{fmtQty .Quantity}}{{end}}{{if and .Quantity .Unit}} {{end}}{{if .Unit}}{{.Unit}}{{end}}</span>{{end}}<span class="recipe-ingredients__name">{{.Name}}</span>

@@ -867,3 +867,22 @@ function goeatCSRF() {
         });
     }, true);
 })();
+
+// ── Sideways-scrolling strips on a phone ──────────────────────────────────
+// A sub-tab bar wider than the screen scrolls sideways; bring the active tab
+// into view so a page reached from the last tab doesn't open showing only the
+// first ones. The finance chart runs oldest to newest, so start it at the
+// newest week. Only the strip itself scrolls - never the page.
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('.subtabs').forEach(function (bar) {
+        var active = bar.querySelector('.subtab--active');
+        if (!active || bar.scrollWidth <= bar.clientWidth) return;
+        var left = active.offsetLeft - bar.offsetLeft;
+        if (left + active.offsetWidth > bar.clientWidth) {
+            bar.scrollLeft = left - (bar.clientWidth - active.offsetWidth) / 2;
+        }
+    });
+    document.querySelectorAll('.fin-chart').forEach(function (chart) {
+        chart.scrollLeft = chart.scrollWidth;
+    });
+});

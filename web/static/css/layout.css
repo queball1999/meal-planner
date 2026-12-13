@@ -600,3 +600,20 @@ body {
 
     .btn-sm { min-height: 36px; }
 }
+
+/* ── Two-column split ───────────────────────────────────────────────────── */
+
+/* Side-by-side sections on a wide screen, one column on a phone. Set the
+ * desktop columns with --split-cols (default two equal columns); below 760px
+ * every child takes the full width. A class rather than an inline
+ * grid-template-columns, which no media query can override. */
+.split {
+    display: grid;
+    grid-template-columns: var(--split-cols, minmax(0, 1fr) minmax(0, 1fr));
+    gap: var(--sp-6);
+    align-items: start;
+}
+
+@media (max-width: 760px) {
+    .split { grid-template-columns: minmax(0, 1fr); }
+}

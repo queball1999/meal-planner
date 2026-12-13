@@ -11,7 +11,7 @@
 
 {{template "pantryTabs" .}}
 
-<div class="grid-2" style="display:grid;grid-template-columns:200px 1fr;gap:1.5rem;align-items:start">
+<div class="split" style="--split-cols:200px minmax(0, 1fr)">
     <div class="card" style="text-align:center">
         <img src="{{.Data.ImageURL}}" alt="{{.Data.Item.Name}}" width="160" height="160"
              style="border-radius:8px;object-fit:cover">
