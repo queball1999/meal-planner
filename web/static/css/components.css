@@ -2485,6 +2485,16 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
     flex-wrap: wrap;
 }
 
+/* The title block gives way to the actions, so a long subtitle wraps beside
+   them instead of pushing the buttons down under it. */
+.page-header--actions > :first-child {
+    flex: 1 1 20rem;
+    min-width: 0;
+}
+.page-header--actions > .page-header__actions {
+    flex: 0 0 auto;
+}
+
 /* On a phone the action goes under the title rather than squeezing beside it. */
 @media (max-width: 640px) {
     .page-header--actions > button,
