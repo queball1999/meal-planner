@@ -177,7 +177,18 @@ func (s *Server) handlePantryDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.owns(w, r, db.ResPantryItem, id) {
 		return
 	}
-	_ = s.store.DeletePantryItem(r.Context(), id)
+	err = s.store.DeletePantryItem(r.Context(), id)
+	// The generate dialog deletes rows in place with fetch and wants to know
+	// it worked; the Pantry page's form posts still get the redirect.
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		if err != nil {
+			log.Printf("pantry delete %d: %v", id, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "couldn't delete that item"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
 	http.Redirect(w, r, "/pantry", http.StatusSeeOther)
 }
 

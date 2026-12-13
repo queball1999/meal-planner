@@ -210,3 +210,60 @@ func SpareLeftovers(m *db.Meal, dependents []*db.Meal) int {
 }
 
 func cooking(m *db.Meal) bool { return m.Status == "" || m.Status == db.DayCooking }
+
+// LeftoverOffer is a dinner cooking spare portions nobody is down to eat,
+// and the empty lunch the day after that could eat them.
+type LeftoverOffer struct {
+	Source *db.Meal
+	Date   string // the lunch's day, YYYY-MM-DD
+	Spare  int    // portions the dinner cooks that nobody is eating yet
+}
+
+// LeftoverOffers finds the spare portions a plan cooks that could be next
+// day's lunch (spec §4.3), for asking the household whether to plan them.
+// It looks past which meals were ticked for generation on purpose: a week
+// planned with lunches unticked still has a dinner's extra portions sitting
+// in the fridge, and that lunch is where they belong.
+//
+// An offer needs a cooking dinner with spare portions, a next day inside the
+// plan (weekEnd) and not before today, that day being cooked, and its lunch
+// slot empty. Lunches already holding a meal are never offered - accepting
+// must not replace anything.
+func LeftoverOffers(meals []*db.Meal, days []*db.PlanDay, weekEnd, today string) []LeftoverOffer {
+	dayOff := map[string]bool{}
+	for _, d := range days {
+		if d.Status != "" && d.Status != db.DayCooking {
+			dayOff[d.Date] = true
+		}
+	}
+	taken := map[string]bool{}
+	deps := map[int64][]*db.Meal{}
+	for _, m := range meals {
+		taken[m.Day+"|"+m.Slot] = true
+		if m.IsLeftover && m.LeftoverSourceMealID != nil {
+			deps[*m.LeftoverSourceMealID] = append(deps[*m.LeftoverSourceMealID], m)
+		}
+	}
+
+	var out []LeftoverOffer
+	for _, m := range meals {
+		if m.Slot != "dinner" || m.IsLeftover || db.IsLeftoverTitle(m.Title) || !cooking(m) || dayOff[m.Day] {
+			continue
+		}
+		spare := SpareLeftovers(m, deps[m.ID])
+		if spare <= 0 {
+			continue
+		}
+		day, err := time.Parse("2006-01-02", m.Day)
+		if err != nil {
+			continue
+		}
+		next := day.AddDate(0, 0, 1).Format("2006-01-02")
+		if next > weekEnd || next < today || dayOff[next] || taken[next+"|lunch"] {
+			continue
+		}
+		out = append(out, LeftoverOffer{Source: m, Date: next, Spare: spare})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
+	return out
+}

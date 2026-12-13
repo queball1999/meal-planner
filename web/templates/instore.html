@@ -26,6 +26,13 @@
         <span id="instore-cart">{{.Data.InCart}}</span>
         <span class="text-muted">of {{.Data.Total}}</span>
     </div>
+    {{/* A view preference, not list data: kept per device in localStorage by
+         instore.js, so a viewer can use it too. */}}
+    <label class="toggle-wrap instore-bar__hide">
+        <input type="checkbox" id="instore-hide-checked">
+        <span class="toggle-track" aria-hidden="true"></span>
+        <span class="toggle-label">Hide checked items</span>
+    </label>
 </div>
 
 <div class="instore" id="instore">
@@ -66,7 +73,17 @@
     </section>
     {{end}}
 
-    {{if not .Data.Aisles}}
+    {{if .Data.Aisles}}
+    {{/* Shown by instore.js only when "Hide checked items" has hidden every
+         row, so the page never looks broken or empty without a reason. */}}
+    <div class="skeleton-card instore-all-hidden" id="instore-all-hidden" hidden>
+        <div class="skeleton-card__illo">{{template "illo-done"}}</div>
+        <h2 class="skeleton-card__title">Everything is checked off</h2>
+        <p class="skeleton-card__body">
+            Turn off "Hide checked items" to see what is in the trolley.
+        </p>
+    </div>
+    {{else}}
     <div class="skeleton-card">
         <div class="skeleton-card__illo">{{template "illo-done"}}</div>
         <h2 class="skeleton-card__title">Nothing to buy</h2>

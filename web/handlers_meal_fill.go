@@ -83,6 +83,9 @@ type pantryOption struct {
 	Name     string  `json:"name"`
 	Quantity float64 `json:"quantity,omitempty"` // what the pantry says is on hand; 0 for a known-but-unstocked item
 	Unit     string  `json:"unit,omitempty"`
+	// PantryID is the pantry row behind a Stocked option, so the generate
+	// dialog can edit or delete the real pantry item in place; 0 otherwise.
+	PantryID int64 `json:"pantry_id,omitempty"`
 }
 
 // handlePantryOptions lists what the household is known to keep: pantry
@@ -127,6 +130,7 @@ func (s *Server) handlePantryOptions(w http.ResponseWriter, r *http.Request) {
 		out = append(out, pantryOption{
 			Label: pi.Name + " (" + qty + ")", Stocked: true,
 			Name: pi.Name, Quantity: pi.QuantityOnHand, Unit: pi.Unit,
+			PantryID: pi.ID,
 		})
 		if pi.ItemID != nil {
 			stockedIDs[*pi.ItemID] = true

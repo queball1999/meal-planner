@@ -10,9 +10,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -73,9 +76,52 @@ func (c *Client) do(ctx context.Context, method, path string, body any) ([]byte,
 		return nil, fmt.Errorf("home assistant rejected the token (401)")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("home assistant %s: %d %s", path, resp.StatusCode, strings.TrimSpace(string(data)))
+		return nil, &StatusError{Path: path, Code: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 	}
 	return data, nil
+}
+
+// StatusError is a non-2xx, non-401 reply from Home Assistant.
+type StatusError struct {
+	Path string
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	// aiohttp's stock error bodies repeat the code ("500 Internal Server
+	// Error\n\nServer got itself in trouble"); drop the duplicate and fold
+	// the lines so the toast reads cleanly.
+	body := strings.Join(strings.Fields(e.Body), " ")
+	body = strings.TrimSpace(strings.TrimPrefix(body, strconv.Itoa(e.Code)))
+	if body == "" {
+		return fmt.Sprintf("home assistant %s: HTTP %d", e.Path, e.Code)
+	}
+	return fmt.Sprintf("home assistant %s: HTTP %d %s", e.Path, e.Code, body)
+}
+
+// CheckEntity confirms entity exists on HA and is a to-do list. HA answers a
+// todo.get_items call aimed at a missing entity with a bare 500, so this is
+// how a sync failure gets turned into something actionable.
+func (c *Client) CheckEntity(ctx context.Context, entity string) error {
+	if !strings.HasPrefix(entity, "todo.") {
+		return fmt.Errorf("%q is not a to-do entity - it must start with \"todo.\"", entity)
+	}
+	data, err := c.do(ctx, http.MethodGet, "/api/states/"+url.PathEscape(entity), nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		return fmt.Errorf("home assistant has no entity %q - pick an existing to-do list (Settings > Home Assistant > To-do entity, or Find lists in the sync dialog)", entity)
+	}
+	if err != nil {
+		return err
+	}
+	var st struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(data, &st) == nil && (st.State == "unavailable" || st.State == "unknown") {
+		return fmt.Errorf("%s is %s in home assistant - the integration that provides it (e.g. Alexa, Google, Todoist) is offline or needs re-login; fix it under HA Settings > Devices & services", entity, st.State)
+	}
+	return nil
 }
 
 // Ping verifies the base URL and token by hitting GET /api/.
@@ -165,6 +211,13 @@ func (c *Client) GetItems(ctx context.Context, entity string) ([]TodoItem, error
 		"/api/services/todo/get_items?return_response=true",
 		map[string]any{"entity_id": entity, "status": []string{"needs_action", "completed"}})
 	if err != nil {
+		var se *StatusError
+		if errors.As(err, &se) && se.Code >= 500 {
+			if ce := c.CheckEntity(ctx, entity); ce != nil {
+				return nil, ce
+			}
+			return nil, fmt.Errorf("%w - the integration behind %s failed while reading the list; see Home Assistant's logs (Settings > System > Logs)", err, entity)
+		}
 		return nil, err
 	}
 	var wrap struct {

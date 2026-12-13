@@ -115,6 +115,25 @@ type planPageData struct {
 	// ViewedMidWeek is TodayMidWeek narrowed to the viewed week: true only
 	// when that week is the live one and today is not its first day.
 	ViewedMidWeek bool
+
+	// LeftoverOffers is set right after a plan is generated
+	// (?leftovers=offer): dinners cooking spare portions whose next-day lunch
+	// is empty - even a lunch that wasn't ticked for planning. The page asks
+	// whether to add them (POST /plan/leftovers/add).
+	LeftoverOffers []leftoverOfferView
+}
+
+// leftoverOfferView is one plan.LeftoverOffer as the plan page's
+// "Leftovers detected" dialog shows it.
+type leftoverOfferView struct {
+	SourceID    int64
+	SourceTitle string
+	SourceDay   string // "Mon"
+	Date        string // the lunch's day, YYYY-MM-DD
+	DateLabel   string // "Tue"
+	Spare       int    // portions nobody is eating yet
+	Needs       int    // portions the lunch feeds
+	Extra       int    // more the dinner cooks to cover it; 0 when the spare is enough
 }
 
 // weekNav holds the plan page's week-switcher links, computed once so the
@@ -550,6 +569,12 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 	}
 	members, _ := s.store.ListHouseholdMembers(ctx, hh.ID)
 
+	var leftoverOffersView []leftoverOfferView
+	if r.URL.Query().Get("leftovers") == "offer" && !readOnly && tab == "plan" && status == "ready" &&
+		leftoversWelcome(ctx, s.store, hh.ID) {
+		leftoverOffersView = s.leftoverOffers(hh, p, meals, planDays)
+	}
+
 	// Build the 7-day column slice ordered by date.
 	weekStart, _ := time.Parse("2006-01-02", p.WeekStart)
 	days := make([]calendarDay, 7)
@@ -638,6 +663,7 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 		ViewedWeek:        viewedWeek,
 		CanPlanWeek:       canPlanWeek,
 		ViewedMidWeek:     viewedMidWeek,
+		LeftoverOffers:    leftoverOffersView,
 	})
 }
 
@@ -1165,7 +1191,9 @@ func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *
 		kind = NotifyWarning
 	}
 	s.setNotify(w, kind, msg)
-	http.Redirect(w, r, "/plan?week="+week, http.StatusSeeOther)
+	// leftovers=offer: the plan page asks whether to plan next-day lunches
+	// from any spare portions the week now cooks.
+	http.Redirect(w, r, "/plan?week="+week+"&leftovers=offer", http.StatusSeeOther)
 }
 
 // parsePlanSlots reads the calendar step's ticked meals ("2026-12-14|dinner")

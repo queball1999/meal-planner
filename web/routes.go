@@ -139,6 +139,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("POST /plan/days/{date}/{slot}/fill", edit(http.HandlerFunc(s.handleMealFill)))
 	mux.Handle("POST /plan/recipe-new", edit(http.HandlerFunc(s.handleRecipeNew)))
 	mux.Handle("GET /plan/days/{date}/{slot}/leftover-sources", view(http.HandlerFunc(s.handleLeftoverSources)))
+	mux.Handle("POST /plan/leftovers/add", edit(http.HandlerFunc(s.handlePlanLeftoversAdd)))
 	mux.Handle("POST /plan/{id}/delete", edit(http.HandlerFunc(s.handlePlanDelete)))
 
 	mux.Handle("GET /admin/prices", view(http.HandlerFunc(s.handleAdminPricesPage)))

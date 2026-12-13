@@ -129,7 +129,7 @@ func (s *Server) handleFinanceOverview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	s.renderWithPage(w, r, "finance_overview", "finance", data)
+	s.renderWithPage(w, r, "finance_overview", "finance_overview", data)
 }
 
 // ── AI usage & cost ───────────────────────────────────────────────────────────
@@ -357,7 +357,7 @@ func (s *Server) handleFinanceAI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.renderWithPage(w, r, "finance_ai", "finance", data)
+	s.renderWithPage(w, r, "finance_ai", "finance_ai", data)
 }
 
 // ── Price tracking ────────────────────────────────────────────────────────────
@@ -406,7 +406,7 @@ func (s *Server) handleFinancePrices(w http.ResponseWriter, r *http.Request) {
 		data.Rows = append(data.Rows, fr)
 	}
 
-	s.renderWithPage(w, r, "finance_prices", "finance", data)
+	s.renderWithPage(w, r, "finance_prices", "finance_prices", data)
 }
 
 // ── Pricing editor mutations ──────────────────────────────────────────────────

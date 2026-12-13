@@ -14,6 +14,14 @@
 
     const remainingEl = document.getElementById('instore-remaining');
     const cartEl = document.getElementById('instore-cart');
+    const hideToggle = document.getElementById('instore-hide-checked');
+    const allHiddenEl = document.getElementById('instore-all-hidden');
+    const HIDE_KEY = 'goeat.instore.hideChecked';
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    function hiding() {
+        return root.classList.contains('instore--hide-checked');
+    }
 
     function csrf() {
         const f = document.getElementById('csrf-token');
@@ -42,6 +50,54 @@
             remaining += left;
         });
         if (remainingEl) remainingEl.textContent = remaining;
+        // With every row ticked and hidden, say so instead of showing a blank
+        // page. Wait for any row still folding away before showing it.
+        if (allHiddenEl) {
+            allHiddenEl.hidden = !(hiding() && remaining === 0 &&
+                !root.querySelector('.instore-row--leaving'));
+        }
+    }
+
+    // Fold a just-ticked row away rather than letting it vanish under the
+    // thumb: pin its height, then animate height and opacity to 0.
+    function leave(row) {
+        if (reduceMotion.matches) return;
+        row.style.height = row.offsetHeight + 'px';
+        row.classList.add('instore-row--leaving');
+        void row.offsetHeight; // commit the pinned height before collapsing
+        row.style.height = '0px';
+        row.style.opacity = '0';
+        let done = false;
+        function finish() {
+            if (done) return;
+            done = true;
+            row.classList.remove('instore-row--leaving');
+            row.style.height = '';
+            row.style.opacity = '';
+            recount();
+        }
+        row.addEventListener('transitionend', function onEnd(e) {
+            if (e.target !== row) return; // ignore transitions inside the row
+            row.removeEventListener('transitionend', onEnd);
+            finish();
+        });
+        setTimeout(finish, 400); // in case transitionend never fires
+    }
+
+    function setHiding(on) {
+        root.classList.toggle('instore--hide-checked', on);
+        try { localStorage.setItem(HIDE_KEY, on ? '1' : '0'); } catch (_) {}
+        recount();
+    }
+
+    if (hideToggle) {
+        let saved = false;
+        try { saved = localStorage.getItem(HIDE_KEY) === '1'; } catch (_) {}
+        hideToggle.checked = saved;
+        setHiding(saved);
+        hideToggle.addEventListener('change', function () {
+            setHiding(hideToggle.checked);
+        });
     }
 
     function setChecked(row, on) {
@@ -53,6 +109,7 @@
         if (cartEl) {
             cartEl.textContent = fmt(money(cartEl.textContent) + (on ? price : -price));
         }
+        if (on && hiding()) leave(row);
         recount();
     }
 

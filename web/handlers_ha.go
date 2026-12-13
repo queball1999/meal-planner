@@ -40,34 +40,65 @@ func decodeHAForm(r *http.Request) haConfigForm {
 	return f
 }
 
-// handleHATest pings Home Assistant with the supplied (or stored) credentials.
+// haTestStep is one line of the Test connection report.
+type haTestStep struct {
+	OK   bool   `json:"ok"`
+	Text string `json:"text"`
+}
+
+// handleHATest checks the supplied (or stored) Home Assistant settings step by
+// step: the API answers and accepts the token, the to-do entity exists and is
+// available, and todo.get_items can read it (what every sync does first).
 //
-//	POST /settings/ha/test  {base_url, token}
+//	POST /settings/ha/test  {base_url, token, todo_entity?}
 func (s *Server) handleHATest(w http.ResponseWriter, r *http.Request) {
 	f := decodeHAForm(r)
 
-	baseURL, token := f.BaseURL, f.Token
-	if baseURL == "" || token == "" {
-		hc := settings.LiveHAConfig(r.Context(), s.store, s.cfg, s.box)
-		if baseURL == "" {
-			baseURL = hc.BaseURL
-		}
-		if token == "" {
-			token = hc.Token
-		}
+	hc := settings.LiveHAConfig(r.Context(), s.store, s.cfg, s.box)
+	baseURL, token, entity := f.BaseURL, f.Token, f.TodoEntity
+	if baseURL == "" {
+		baseURL = hc.BaseURL
+	}
+	if token == "" {
+		token = hc.Token
+	}
+	if entity == "" {
+		entity = hc.TodoEntity
 	}
 	client := homeassistant.NewClient(baseURL, token)
 	if client == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "Enter a base URL and token."})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+
+	var steps []haTestStep
+	fail := func(text string) {
+		steps = append(steps, haTestStep{Text: text})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": text, "steps": steps})
+	}
 	if err := client.Ping(ctx); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		fail(err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	steps = append(steps, haTestStep{OK: true, Text: "Reached " + baseURL + ", token accepted"})
+	if entity == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steps": steps})
+		return
+	}
+	if err := client.CheckEntity(ctx, entity); err != nil {
+		fail(err.Error())
+		return
+	}
+	steps = append(steps, haTestStep{OK: true, Text: entity + " exists and is available"})
+	items, err := client.GetItems(ctx, entity)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	steps = append(steps, haTestStep{OK: true, Text: "Read " + strconv.Itoa(len(items)) + " item(s) from " + entity})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steps": steps})
 }
 
 // handleHAEntities lists the todo.* entities on the configured Home Assistant

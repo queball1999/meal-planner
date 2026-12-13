@@ -164,6 +164,28 @@
   color: var(--text-muted);
 }
 
+/* "Hide checked items". The switch sits on its own line under the counts so
+   the bar still fits a phone. */
+.instore-bar { flex-wrap: wrap; }
+.instore-bar__hide { flex-basis: 100%; }
+
+/* A row ticked while hiding is on fades and folds away instead of vanishing
+   mid-tap, so the shopper sees which line went. instore.js adds --leaving,
+   pins the row's height, then collapses it to 0; once the transition ends it
+   drops --leaving and the rule below takes the row out of the layout. */
+.instore-row--leaving {
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    height var(--dur) var(--ease),
+    opacity var(--dur) var(--ease);
+}
+
+.instore--hide-checked .instore-row--checked:not(.instore-row--leaving),
+.instore--hide-checked .instore-aisle--done:not(:has(.instore-row--leaving)) {
+  display: none;
+}
+
 /* Nothing here belongs on paper - the printable list is /plan/list. */
 @media print {
   .instore-bar { display: none; }

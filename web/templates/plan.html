@@ -282,6 +282,42 @@
 </div><!-- /.plan-card -->
 
 {{if not .Data.ReadOnly}}
+{{/* Asked once, right after a plan is generated (?leftovers=offer): dinners
+     cooking spare portions whose next-day lunch is empty - including lunches
+     that weren't ticked for planning. handlePlanLeftoversAdd. */}}
+{{if .Data.LeftoverOffers}}
+{{template "partials/modal_open.html" dict "ID" "leftover-offers" "Title" "Leftovers detected"}}
+  <form method="POST" action="/plan/leftovers/add" id="leftover-offers-form">
+    {{.CSRFField}}
+    <input type="hidden" name="plan_id" value="{{.Data.PlanID}}">
+    <p>{{if eq (len .Data.LeftoverOffers) 1}}A dinner this week cooks more than it needs{{else}}Some dinners this week cook more than they need{{end}}. Add the leftovers to the meal plan as the next day's lunch anyway?</p>
+    <div class="field">
+      {{range .Data.LeftoverOffers}}
+      <label class="people-picker__option">
+        <input type="checkbox" name="offer" value="{{.SourceID}}|{{.Date}}" checked>
+        <span><strong>{{.DateLabel}} lunch</strong>: leftover {{.SourceTitle}} from {{.SourceDay}} dinner
+          <span class="text-muted">&middot; {{.Spare}} spare {{if eq .Spare 1}}portion{{else}}portions{{end}}{{if .Extra}}, cooks {{.Extra}} more to feed {{.Needs}}{{end}}</span></span>
+      </label>
+      {{end}}
+    </div>
+    <div class="modal-dialog__footer">
+      <button type="button" class="btn btn-ghost" data-modal-close>No thanks</button>
+      <button type="submit" class="btn btn-primary">{{icon "recycle"}} Add to meal plan</button>
+    </div>
+  </form>
+{{template "partials/modal_close.html" .}}
+<script nonce="{{cspNonce}}">
+(function () {
+    // Asked once: drop ?leftovers=offer so a refresh doesn't ask again.
+    var u = new URL(window.location.href);
+    u.searchParams.delete('leftovers');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+    function open() { if (window.goeat && window.goeat.openModal) window.goeat.openModal('leftover-offers'); }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', open); else open();
+})();
+</script>
+{{end}}
+
 {{template "partials/modal_open.html" dict "ID" "pick-recipe" "Title" "Pick a meal" "Form" true}}
   <p id="pick-recipe-target" class="text-muted"></p>
   <form method="POST" id="pick-recipe-form" action="">

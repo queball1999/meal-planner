@@ -142,6 +142,7 @@
       <div>
         <strong>Use up what you already have</strong>
         <p class="gen-when__note">It's used first, kept off the shopping list, and saved to your Pantry. Skip this step if not.</p>
+        <p class="gen-when__note">Changing the amount of something already in your Pantry, or removing it from this list, changes your Pantry right away.</p>
       </div>
     </div>
 
@@ -155,7 +156,7 @@
 
     <div class="slot-toolbar">
       <button type="button" class="btn btn-secondary btn-sm" id="onhand-all" hidden>{{icon "fridge-outline"}} Add everything in my pantry</button>
-      <button type="button" class="btn btn-ghost btn-sm" id="onhand-clear" hidden>{{icon "close"}} Clear list</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="onhand-clear" hidden title="Empties this list only - your Pantry is left as it is">{{icon "close"}} Clear list</button>
     </div>
 
     <ul class="onhand-list" id="onhand-list" aria-live="polite"></ul>
@@ -679,7 +680,7 @@
     var countEl = document.getElementById('onhand-count');
     var nameChoices = null; // built on first open: choices.min.js loads deferred
     var unitTpl = document.getElementById('onhand-unit-tpl');
-    var known = {};   // lowercased name -> {name, quantity, unit, stocked}
+    var known = {};   // lowercased name -> {name, quantity, unit, stocked, id}
     var rows = {};    // lowercased name -> <li>
 
     function fmt(n) { return String(Math.round(n * 100) / 100); }
@@ -702,7 +703,11 @@
         onhandClear.hidden = n === 0;
         onhandAll.hidden = !Object.keys(known).some(function (k) { return known[k].stocked && !rows[k]; });
     }
-    onhandClear.addEventListener('click', function () { Object.keys(rows).forEach(removeRow); });
+    // Empties the list only. Removing a single pantry row with its x deletes
+    // it from the Pantry; one click wiping the whole Pantry would be too easy.
+    onhandClear.addEventListener('click', function () {
+        Object.keys(rows).forEach(function (k) { removeRow(k); });
+    });
     // Everything the Pantry says is in stock, at its pantry amount.
     onhandAll.addEventListener('click', function () {
         Object.keys(known).forEach(function (k) {
@@ -717,6 +722,66 @@
         delete rows[key];
         refreshState();
     }
+
+    // ── Live Pantry sync ────────────────────────────────────────────────
+    // A row for something already in the Pantry edits the real pantry item:
+    // a quantity or unit change saves it, its x deletes it. Looked up by name
+    // at save time, so a row added before the pantry list loaded still syncs.
+    // Rows for things not in the Pantry are saved to it when the plan is
+    // generated (saveOnHandToPantry), as before.
+    function pantryItem(key) {
+        var k = known[key];
+        return k && k.stocked && k.id ? k : null;
+    }
+    function pantryPost(url, body) {
+        var token = goeatCSRF();
+        return fetch(url, {
+            method: 'POST',
+            body: body,
+            headers: { 'Accept': 'application/json', 'X-CSRF-Token': token },
+        }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+                if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+                return d;
+            });
+        });
+    }
+    var saveTimers = {};
+    function savePantryQty(key) {
+        var it = pantryItem(key), li = rows[key];
+        if (!it || !li) return;
+        clearTimeout(saveTimers[key]);
+        saveTimers[key] = setTimeout(function () {
+            var qty = parseFloat(li.querySelector('input[type=number]').value);
+            var unit = li.querySelector('select').value;
+            if (!(qty > 0)) return;
+            if (qty === it.quantity && unit === it.unit) return;
+            var fd = new FormData();
+            fd.append('quantity', String(qty));
+            fd.append('unit', unit);
+            pantryPost('/pantry/' + it.id + '/update', fd).then(function (d) {
+                it.quantity = d.quantity !== undefined ? d.quantity : qty;
+                it.unit = d.unit || unit;
+                toast('Pantry updated: ' + it.name + ' ' + fmt(it.quantity) + ' ' + it.unit, 'success');
+            }).catch(function (e) {
+                toast("Couldn't update " + it.name + ' in your Pantry: ' + e.message, 'error');
+            });
+        }, 600);
+    }
+    function deleteFromPantry(key) {
+        var it = pantryItem(key);
+        removeRow(key);
+        if (!it) return;
+        clearTimeout(saveTimers[key]);
+        pantryPost('/pantry/' + it.id + '/delete', new FormData()).then(function () {
+            delete known[key];
+            toast('Deleted ' + it.name + ' from your Pantry', 'success');
+            loadPantry(); // drop it from the "In your pantry" choices
+        }).catch(function (e) {
+            toast("Couldn't delete " + it.name + ' from your Pantry: ' + e.message, 'error');
+        });
+    }
+    function toast(msg, kind) { (window.showToast || function () {})(msg, kind); }
 
     function addRow(name, qty, unit) {
         name = name.trim();
@@ -774,16 +839,27 @@
             var step = STEPS[sel.value] || 1;
             var next = (parseFloat(input.value) || 0) + dir * step;
             input.value = fmt(Math.max(0.01, next));
+            savePantryQty(key);
         }
         dec.addEventListener('click', function () { bump(-1); });
         inc.addEventListener('click', function () { bump(1); });
+        input.addEventListener('change', function () { savePantryQty(key); });
+        sel.addEventListener('change', function () { savePantryQty(key); });
 
         var rm = document.createElement('button');
         rm.type = 'button';
         rm.className = 'qty-stepper__btn onhand-row__remove';
-        rm.setAttribute('aria-label', 'Remove ' + name);
         rm.innerHTML = icon('close');
-        rm.addEventListener('click', function () { removeRow(key); });
+        function labelRemove() {
+            var inPantry = !!pantryItem(key);
+            var text = inPantry ? 'Delete ' + name + ' from your Pantry' : 'Remove ' + name;
+            rm.setAttribute('aria-label', text);
+            rm.title = text;
+        }
+        labelRemove();
+        rm.addEventListener('mouseenter', labelRemove);
+        rm.addEventListener('focus', labelRemove);
+        rm.addEventListener('click', function () { deleteFromPantry(key); });
 
         li.appendChild(nameEl);
         li.appendChild(hidden);
@@ -805,6 +881,7 @@
             return false;
         }
         addRow(name, parseFloat(addQty.value), addUnit.value);
+        savePantryQty(name.toLowerCase()); // a new amount for a pantry item
         clearAddRow();
         return true;
     }
@@ -871,7 +948,7 @@
         var stocked = [], other = [];
         items.forEach(function (it) {
             var name = it.name || it.label;
-            known[name.toLowerCase()] = { name: name, quantity: it.quantity || 0, unit: it.unit || '', stocked: !!it.stocked };
+            known[name.toLowerCase()] = { name: name, quantity: it.quantity || 0, unit: it.unit || '', stocked: !!it.stocked, id: it.pantry_id || 0 };
             (it.stocked ? stocked : other).push({ value: name, label: it.label });
         });
         if (nameChoices) {

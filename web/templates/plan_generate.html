@@ -240,7 +240,7 @@
         icon.innerHTML     = document.getElementById('gen-icon-check').innerHTML;
         title.textContent  = 'Plan ready!';
         status.textContent = 'Redirecting to your plan…';
-        setTimeout(function () { window.location.href = '/plan'; }, 800);
+        setTimeout(function () { window.location.href = '/plan?leftovers=offer'; }, 800);
     });
 
     es.addEventListener('error', function (e) {

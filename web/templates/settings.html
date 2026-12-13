@@ -353,6 +353,18 @@
         <ul id="testKrogerResult" class="field-hint" hidden style="margin-top:var(--sp-3);padding-left:1.2rem"></ul>
     </div>
     {{end}}
+
+    {{if eq .Name "Home Assistant"}}
+    <div style="margin-top:var(--sp-5);border-top:1px solid var(--border);padding-top:var(--sp-5)">
+        <div style="display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap">
+            <button id="testHABtn" class="btn btn-ghost btn-sm" type="button">
+                {{icon "refresh"}} Test connection
+            </button>
+            <span id="testHAStatus" style="font-size:var(--text-sm);color:var(--text-muted)"></span>
+        </div>
+        <ul id="testHAResult" class="field-hint" hidden style="margin-top:var(--sp-3);padding-left:1.2rem"></ul>
+    </div>
+    {{end}}
 </div>
 {{end}}
 
@@ -738,6 +750,57 @@
             });
         });
     });
+
+    /* ── Test Home Assistant ────────────────────────────────────────── */
+    var haBtn = document.getElementById('testHABtn');
+    if (haBtn) {
+        var haStatus = document.getElementById('testHAStatus');
+        var haResult = document.getElementById('testHAResult');
+        var haVal = function (key) {
+            var el = document.getElementById('set-' + key);
+            return el ? el.value.trim() : '';
+        };
+        haBtn.addEventListener('click', function () {
+            haBtn.disabled = true;
+            haBtn.classList.add('is-loading');
+            haStatus.textContent = 'Calling Home Assistant…';
+            haStatus.style.color = '';
+            haResult.hidden = true;
+            haResult.innerHTML = '';
+            // Typed values win over saved ones, so an edit is tested even
+            // before its autosave lands. A blank token field means "use saved".
+            fetch('/settings/ha/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+                body: JSON.stringify({
+                    base_url: haVal('HA_BASE_URL'),
+                    token: haVal('HA_TOKEN'),
+                    todo_entity: haVal('HA_TODO_ENTITY')
+                })
+            })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                var steps = d.steps || (d.error ? [{ ok: false, text: d.error }] : []);
+                steps.forEach(function (st) {
+                    var li = document.createElement('li');
+                    li.textContent = (st.ok ? '✓ ' : '✗ ') + st.text;
+                    li.style.color = st.ok ? 'var(--color-success, #22c55e)' : 'var(--color-danger, #ef4444)';
+                    haResult.appendChild(li);
+                });
+                haResult.hidden = haResult.children.length === 0;
+                haStatus.textContent = d.ok ? 'Working' : 'Failed';
+                haStatus.style.color = d.ok ? 'var(--color-success, #22c55e)' : 'var(--color-danger, #ef4444)';
+            })
+            .catch(function (e) {
+                haStatus.textContent = String(e);
+                haStatus.style.color = 'var(--color-danger, #ef4444)';
+            })
+            .finally(function () {
+                haBtn.disabled = false;
+                haBtn.classList.remove('is-loading');
+            });
+        });
+    }
 
     /* ── Test Kroger ────────────────────────────────────────────────── */
     var krBtn = document.getElementById('testKrogerBtn');
