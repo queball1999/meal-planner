@@ -3101,6 +3101,32 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
 .list-toolbar { align-items: center; }
 .list-toolbar__more { margin-left: auto; }
 
+/* ── Shopping list: add an item ────────────────────────────────────────── */
+.list-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-4);
+}
+.list-add .field { margin: 0; }
+/* Focus shows as a fill, not an outline. */
+.list-add .field-input:focus {
+    border-color: var(--border);
+    box-shadow: none;
+    outline: none;
+    background: var(--accent-bg);
+}
+.list-add__name { flex: 1 1 14rem; min-width: 0; }
+.list-add__qty { flex: 0 0 6rem; }
+.list-add__unit { flex: 0 0 8rem; }
+.list-add__hint { flex: 1 0 100%; margin: 0; }
+@media (max-width: 600px) {
+    .list-add__name { flex-basis: 100%; }
+    .list-add__qty,
+    .list-add__unit { flex: 1 1 0; min-width: 0; }
+}
+
 /* ── Preferences: one even gap between every card on the page ───────────── */
 .pref-members { margin-bottom: var(--sp-4); }
 .pref-form > .form-actions { margin-top: 0; }

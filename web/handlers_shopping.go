@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,6 +56,10 @@ type shoppingLineItem struct {
 	LinkState string
 	LinkLabel string
 
+	// Added is an item someone put on the list themselves. It gets a remove
+	// button; a recipe's line does not, since a rebuild would bring it back.
+	Added bool
+
 	// PantryNote explains a quantity the pantry reduced ("1 lb already in your
 	// pantry"). Empty when the pantry contributed nothing. Without it a line
 	// that quietly shrank reads as a bug in the plan.
@@ -95,7 +101,13 @@ func mealColorClass(title string) string {
 }
 
 type shoppingListPageData struct {
-	HasPlan         bool
+	HasPlan bool
+	// HasItems is whether there is anything to show. It can be true with no
+	// plan: added items do not need one.
+	HasItems bool
+	// CanAdd offers the "add an item" form: any list that is not a past
+	// week's record, to anyone who may edit.
+	CanAdd          bool
 	PlanID          int64
 	WeekStart       string
 	TotalLabel      string // estimated total
@@ -158,15 +170,27 @@ func (s *Server) handleShoppingListRedirect(w http.ResponseWriter, r *http.Reque
 // (the latest one, or a specific past week from ?week=/?plan_id=) so the two
 // tabs always agree on which week they're showing; readOnly disables every
 // control that would mutate it - a past week's list is a record, not a cart.
-func (s *Server) buildShoppingListView(ctx context.Context, hh *db.Household, p *db.Plan, readOnly bool) shoppingListPageData {
-	if p == nil || p.Status == "generating" {
-		return shoppingListPageData{HasPlan: false}
+//
+// past is true for a week that is over (or an archived plan), which shows only
+// what was on its list then. Any other week also shows the items people added
+// themselves, and does so with no plan at all. It is separate from readOnly
+// because a viewer reads the current list read-only, added items included.
+func (s *Server) buildShoppingListView(ctx context.Context, hh *db.Household, p *db.Plan, readOnly, past bool) shoppingListPageData {
+	if p != nil && p.Status == "generating" {
+		p = nil
+	}
+	hasPlan := p != nil
+	if p == nil {
+		p = &db.Plan{}
 	}
 
-	rawItems, _ := s.store.ListShoppingListItems(ctx, p.ID)
+	rawItems, err := s.store.ListShoppingList(ctx, hh.ID, p.ID, !past)
+	if err != nil {
+		log.Printf("shopping list for household %d: %v", hh.ID, err)
+	}
 	// Lines priced before need_quantity existed get it filled in once, so the
 	// list can say "4" bananas rather than the pack-rounded "7.69".
-	if !readOnly {
+	if !readOnly && hasPlan {
 		pricing.BackfillNeed(ctx, s.store, hh.ID, p.ID, rawItems)
 	}
 	stores, _ := s.store.ListStores(ctx, hh.ID)
@@ -255,7 +279,9 @@ func (s *Server) buildShoppingListView(ctx context.Context, hh *db.Household, p 
 	}
 
 	return shoppingListPageData{
-		HasPlan:         true,
+		HasPlan:         hasPlan,
+		HasItems:        len(rawItems) > 0,
+		CanAdd:          !readOnly && !past,
 		PlanID:          p.ID,
 		WeekStart:       p.WeekStart,
 		TotalLabel:      fmt.Sprintf("$%.2f", float64(total)/100),
@@ -337,6 +363,7 @@ func buildLineItem(item *db.ShoppingListItem, mealTitleByIngredient map[int64]db
 		Unit:              qtyUnit,
 		LinkState:         state,
 		LinkLabel:         label,
+		Added:             item.Added,
 		PantryNote:        pantryNote(item),
 		PriceVerdict:      verdicts[item.ID].Label,
 		PriceVerdictClass: verdicts[item.ID].Class,
@@ -474,12 +501,15 @@ func (s *Server) handleShoppingListExport(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	p, _ := s.store.GetLatestPlan(ctx, hh.ID)
-	if p == nil {
-		http.Error(w, "no plan", http.StatusNotFound)
+	p, items := s.listForRequest(ctx, hh, r)
+	if p.ID == 0 && len(items) == 0 {
+		http.Error(w, "nothing on the list", http.StatusNotFound)
 		return
 	}
-	items, _ := s.store.ListShoppingListItems(ctx, p.ID)
+	week := p.WeekStart
+	if week == "" {
+		week = time.Now().UTC().Format("2006-01-02")
+	}
 	stores, _ := s.store.ListStores(ctx, hh.ID)
 	storeName := map[int64]string{}
 	for _, gs := range stores {
@@ -494,7 +524,7 @@ func (s *Server) handleShoppingListExport(w http.ResponseWriter, r *http.Request
 	prefs, _ := s.store.GetPreferences(ctx, hh.ID)
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="shopping-list-%s.csv"`, p.WeekStart))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="shopping-list-%s.csv"`, week))
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{"Store", "Item", "Buy quantity", "Unit", "Line total", "Checked"})
 	for _, it := range items {
@@ -509,12 +539,11 @@ func (s *Server) handleShoppingListExport(w http.ResponseWriter, r *http.Request
 			checked = "yes"
 		}
 		// Same stock-unit / preferred-system treatment the on-screen list gets.
-		qtyUnit := it.PurchaseUnit
+		var linked *db.Item
 		if it.ItemID != nil {
-			if linked := itemsByID[*it.ItemID]; linked != nil && linked.StockUnit != "" {
-				qtyUnit = linked.StockUnit
-			}
+			linked = itemsByID[*it.ItemID]
 		}
+		qtyUnit := lineStockUnit(it, linked)
 		qty, unit := displayQtyUnit(lineNeed(it), qtyUnit, prefs.UnitSystem)
 		_ = cw.Write([]string{
 			store,
@@ -543,7 +572,109 @@ func (s *Server) handleShoppingListCheck(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "db error", http.StatusInternalServerError)
 		return
 	}
+	if checked {
+		s.settleAdded(r, id)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// settleAdded files an added item under the plan whose list it was just dealt
+// with on (the request's ?week=, else the current one). Without it the item
+// would drop off the list on the next load, and its cost off the week's spend.
+// No plan, or one already over, leaves it where it is.
+func (s *Server) settleAdded(r *http.Request, id int64) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		return
+	}
+	p, past := s.resolvePlanWeek(r.Context(), hh, r)
+	if p == nil || past || p.Status == "generating" {
+		return
+	}
+	if err := s.store.SettleAddedItem(r.Context(), id, p.ID); err != nil {
+		log.Printf("settle added item %d on plan %d: %v", id, p.ID, err)
+	}
+}
+
+// listForRequest is the list a request is about, the same one the shopping
+// list tab shows for it: the plan's lines plus the added items. The plan is
+// never nil; its ID is 0 when there is none.
+func (s *Server) listForRequest(ctx context.Context, hh *db.Household, r *http.Request) (*db.Plan, []*db.ShoppingListItem) {
+	p, past := s.resolvePlanWeek(ctx, hh, r)
+	if p == nil || p.Status == "generating" {
+		p = &db.Plan{}
+	}
+	items, err := s.store.ListShoppingList(ctx, hh.ID, p.ID, !past)
+	if err != nil {
+		log.Printf("shopping list for household %d: %v", hh.ID, err)
+	}
+	return p, items
+}
+
+// handleShoppingListAdd puts something no recipe called for on the list. It
+// belongs to the household, not the plan: no meal changes, and no reprice or
+// regenerate touches it (catalog.AddToList).
+//
+//	POST /list/items
+func (s *Server) handleShoppingListAdd(w http.ResponseWriter, r *http.Request) {
+	hh := middleware.HouseholdFromCtx(r)
+	if hh == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "no household"})
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Type what to add first."})
+		return
+	}
+	if len([]rune(name)) > 120 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "That name is too long."})
+		return
+	}
+	qty := 1.0
+	if raw := strings.TrimSpace(r.FormValue("quantity")); raw != "" {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(v > 0 && v <= 100000) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter a quantity above 0."})
+			return
+		}
+		qty = v
+	}
+	line, err := catalog.AddToList(r.Context(), s.store, hh.ID, catalog.ListAdd{
+		Name: name, Quantity: qty, Unit: r.FormValue("unit"),
+	})
+	if err != nil {
+		log.Printf("list add %q: %v", name, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Couldn't add that."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": line.ID, "message": "Added " + name + "."})
+}
+
+// handleShoppingListRemove takes an added item off the list. A recipe's line
+// is refused: the next rebuild would put it straight back.
+//
+//	POST /list/{id}/delete
+func (s *Server) handleShoppingListRemove(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad id"})
+		return
+	}
+	if !s.owns(w, r, db.ResShoppingItem, id) {
+		return
+	}
+	err = s.store.DeleteAddedItem(r.Context(), id)
+	if errors.Is(err, db.ErrNotFound) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "That comes from a recipe. Mark it as already have, or change the meal."})
+		return
+	}
+	if err != nil {
+		log.Printf("list remove %d: %v", id, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Couldn't remove that."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleShoppingListHave toggles a line's "I already have this" state.
@@ -586,7 +717,7 @@ func (s *Server) handleShoppingListHave(w http.ResponseWriter, r *http.Request) 
 	// A line marked "have" is not bought, so the plan's stored total (shown on
 	// the dashboard and plan header) changes with it. The list itself sums its
 	// lines live; this keeps everything else in step without a reprice.
-	if row, _ := s.store.GetShoppingListItem(ctx, id); row != nil {
+	if row, _ := s.store.GetShoppingListItem(ctx, id); row != nil && !row.Added {
 		if _, terr := pricing.RecomputePlanTotal(ctx, s.store, row.PlanID); terr != nil {
 			log.Printf("list have: recompute total for plan %d: %v", row.PlanID, terr)
 		}
@@ -598,7 +729,7 @@ func (s *Server) handleShoppingListHave(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	line := s.shoppingLineByID(ctx, hh.ID, id)
+	line, _ := s.loadOwnedShoppingListItem(ctx, hh, id)
 	if line == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "have": true})
 		return
@@ -632,9 +763,28 @@ func (s *Server) handleShoppingListHave(w http.ResponseWriter, r *http.Request) 
 		if err := s.store.MarkShoppingListItemInPantry(ctx, id, false); err != nil {
 			log.Printf("list have: unmark %d: %v", id, err)
 		}
+	} else if line.Added {
+		s.settleAdded(r, id)
 	}
-	// rescale brings the line in step with the pantry, in the background.
-	rescale := func() { s.repriceInBackground(line.PlanID, hh, true) }
+	// rescale brings the line in step with the pantry, in the background. An
+	// added item is no part of the plan being rescaled, so it is cut down to
+	// what is left here.
+	rescale := func() {
+		if !line.Added {
+			s.repriceInBackground(line.PlanID, hh, true)
+			return
+		}
+		buy, total := need-qty, line.LineTotalCents
+		if pricing.PacksBought(line) > 0 {
+			packs := pricing.PacksNeeded(buy, line.PackSize)
+			buy, total = float64(packs)*line.PackSize, line.UnitPriceCents*int64(packs)
+		} else if line.BuyQuantity > 0 {
+			total = int64(math.Round(float64(total) * buy / line.BuyQuantity))
+		}
+		if err := s.store.UpdateShoppingListItemQuantity(ctx, id, need, buy, line.PackSize, total, qty, false); err != nil {
+			log.Printf("list have: cut down added item %d: %v", id, err)
+		}
+	}
 	toBuy := pricing.FormatQty(pricing.Round2(need - qty))
 
 	term := pricing.Normalize(line.DisplayName)
@@ -715,23 +865,6 @@ func (s *Server) handleShoppingListHave(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// shoppingLineByID finds one line on the household's current plan. Scoped
-// through the plan rather than looked up by id alone, so a line id from
-// another household resolves to nothing.
-func (s *Server) shoppingLineByID(ctx context.Context, householdID, id int64) *db.ShoppingListItem {
-	p, _ := s.store.GetLatestPlan(ctx, householdID)
-	if p == nil {
-		return nil
-	}
-	lines, _ := s.store.ListShoppingListItems(ctx, p.ID)
-	for _, ln := range lines {
-		if ln.ID == id {
-			return ln
-		}
-	}
-	return nil
-}
-
 // ── Manual price editor (pencil icon on the shopping list) ──────────────────
 
 type shoppingPriceStoreOption struct {
@@ -758,14 +891,14 @@ type shoppingPriceModalResp struct {
 }
 
 // loadOwnedShoppingListItem returns the shopping-list line for id, or nil when
-// it doesn't exist or its plan belongs to a different household.
+// it doesn't exist or belongs to a different household.
 func (s *Server) loadOwnedShoppingListItem(ctx context.Context, hh *db.Household, id int64) (*db.ShoppingListItem, error) {
 	line, err := s.store.GetShoppingListItem(ctx, id)
 	if err != nil || line == nil {
 		return nil, err
 	}
-	plan, err := s.store.GetPlanByID(ctx, line.PlanID)
-	if err != nil || plan == nil || plan.HouseholdID != hh.ID {
+	owned, err := s.store.HouseholdOwns(ctx, hh.ID, db.ResShoppingItem, id)
+	if err != nil || !owned {
 		return nil, err
 	}
 	return line, nil
@@ -933,8 +1066,8 @@ func (s *Server) handleShoppingItemConversions(w http.ResponseWriter, r *http.Re
 	itemID := s.resolveLineItemID(ctx, hh, line)
 	var extra []*db.UnitConversion
 	if itemID != 0 {
-		if it, _ := s.store.GetItem(ctx, itemID); it != nil && it.StockUnit != "" {
-			unit = it.StockUnit
+		if it, _ := s.store.GetItem(ctx, itemID); it != nil {
+			unit = lineStockUnit(line, it)
 		}
 		extra, _ = s.store.ListConversionsForItem(ctx, itemID)
 	}
@@ -1027,11 +1160,22 @@ func (s *Server) handleShoppingItemPriceSet(w http.ResponseWriter, r *http.Reque
 	// Re-derive this line's pack size in the item's stock unit so future
 	// display stays consistent with the costing chain's own math (§6.4).
 	conv, _ := s.store.ListConversionsForItem(ctx, item.ID)
-	packSize, ok := pricing.Convert(amt, unit, item.StockUnit, conv)
+	packSize, ok := pricing.Convert(amt, unit, lineStockUnit(line, item), conv)
 	if !ok || packSize <= 0 {
 		packSize = amt
 	}
 	needed := line.BuyQuantity
+	purchaseUnit := unit
+	var packAmount float64
+	var packUnit string
+	if line.Added {
+		// Its quantity stays in the unit it was added in, with the package
+		// kept beside it - and is worked out from what was asked for, not from
+		// an earlier price's rounding up to whole packs.
+		needed = line.NeedQuantity - line.PantryQtyUsed
+		purchaseUnit = line.PurchaseUnit
+		packAmount, packUnit = amt, unit
+	}
 	if needed <= 0 {
 		needed = packSize
 	}
@@ -1045,7 +1189,9 @@ func (s *Server) handleShoppingItemPriceSet(w http.ResponseWriter, r *http.Reque
 		ItemID:         &itemID,
 		BuyQuantity:    float64(packs) * packSize,
 		PackSize:       packSize,
-		PurchaseUnit:   unit,
+		PurchaseUnit:   purchaseUnit,
+		PackAmount:     packAmount,
+		PackUnit:       packUnit,
 		UnitPriceCents: priceCents,
 		LineTotalCents: priceCents * int64(packs),
 		PriceSource:    "manual",

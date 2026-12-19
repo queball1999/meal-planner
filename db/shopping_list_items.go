@@ -7,6 +7,13 @@ import (
 )
 
 func (s *store) CreateShoppingListItem(ctx context.Context, p CreateShoppingListItemParams) (*ShoppingListItem, error) {
+	var planID, householdID interface{}
+	if p.PlanID != 0 {
+		planID = p.PlanID
+	}
+	if p.HouseholdID != 0 {
+		householdID = p.HouseholdID
+	}
 	var storeID interface{}
 	if p.StoreID != nil {
 		storeID = *p.StoreID
@@ -17,15 +24,16 @@ func (s *store) CreateShoppingListItem(ctx context.Context, p CreateShoppingList
 	}
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO shopping_list_items
-			(plan_id, store_id, item_id, meal_ingredient_refs, display_name,
+			(plan_id, household_id, store_id, item_id, meal_ingredient_refs, display_name,
 			 buy_quantity, pack_size, purchase_unit,
 			 unit_price_cents, line_total_cents, price_source, confidence,
-			 pantry_qty_used, in_pantry, pending, need_quantity)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.PlanID, storeID, itemID, p.MealIngredientRefs, p.DisplayName,
+			 pantry_qty_used, in_pantry, pending, need_quantity, pack_amount, pack_unit)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		planID, householdID, storeID, itemID, p.MealIngredientRefs, p.DisplayName,
 		p.BuyQuantity, p.PackSize, p.PurchaseUnit,
 		p.UnitPriceCents, p.LineTotalCents, p.PriceSource, p.Confidence,
 		p.PantryQtyUsed, boolInt(p.InPantry), boolInt(p.Pending), p.NeedQuantity,
+		p.PackAmount, p.PackUnit,
 	)
 	if err != nil {
 		return nil, err
@@ -34,6 +42,7 @@ func (s *store) CreateShoppingListItem(ctx context.Context, p CreateShoppingList
 	item := &ShoppingListItem{
 		ID:                 id,
 		PlanID:             p.PlanID,
+		Added:              p.HouseholdID != 0,
 		StoreID:            p.StoreID,
 		ItemID:             p.ItemID,
 		MealIngredientRefs: p.MealIngredientRefs,
@@ -49,19 +58,40 @@ func (s *store) CreateShoppingListItem(ctx context.Context, p CreateShoppingList
 		InPantry:           p.InPantry,
 		Pending:            p.Pending,
 		NeedQuantity:       p.NeedQuantity,
+		PackAmount:         p.PackAmount,
+		PackUnit:           p.PackUnit,
 	}
 	return item, nil
 }
 
-func (s *store) ListShoppingListItems(ctx context.Context, planID int64) ([]*ShoppingListItem, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, plan_id, store_id, item_id, meal_ingredient_refs, display_name,
-		       buy_quantity, pack_size, purchase_unit,
-		       unit_price_cents, line_total_cents, price_source, confidence, checked, in_pantry, pantry_qty_used, pending,
-		       pack_amount, pack_unit, need_quantity
-		FROM shopping_list_items
-		WHERE plan_id = ?
-		ORDER BY store_id, display_name`, planID)
+// shoppingItemColumns is what scanShoppingItem reads, in order.
+const shoppingItemColumns = `id, COALESCE(plan_id, 0), household_id IS NOT NULL, store_id, item_id,
+	meal_ingredient_refs, display_name, buy_quantity, pack_size, purchase_unit,
+	unit_price_cents, line_total_cents, price_source, confidence, checked, in_pantry,
+	pantry_qty_used, pending, pack_amount, pack_unit, need_quantity`
+
+func scanShoppingItem(scan func(...any) error) (*ShoppingListItem, error) {
+	var item ShoppingListItem
+	var added, checked, inPantry, pending int
+	if err := scan(
+		&item.ID, &item.PlanID, &added, &item.StoreID, &item.ItemID,
+		&item.MealIngredientRefs, &item.DisplayName, &item.BuyQuantity, &item.PackSize, &item.PurchaseUnit,
+		&item.UnitPriceCents, &item.LineTotalCents, &item.PriceSource, &item.Confidence, &checked, &inPantry,
+		&item.PantryQtyUsed, &pending, &item.PackAmount, &item.PackUnit, &item.NeedQuantity,
+	); err != nil {
+		return nil, err
+	}
+	item.Added = added != 0
+	item.Checked = checked != 0
+	item.InPantry = inPantry != 0
+	item.Pending = pending != 0
+	return &item, nil
+}
+
+func (s *store) queryShoppingItems(ctx context.Context, where string, args ...any) ([]*ShoppingListItem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+shoppingItemColumns+`
+		FROM shopping_list_items WHERE `+where+`
+		ORDER BY store_id, display_name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,59 +99,72 @@ func (s *store) ListShoppingListItems(ctx context.Context, planID int64) ([]*Sho
 
 	var out []*ShoppingListItem
 	for rows.Next() {
-		var item ShoppingListItem
-		var storeID, itemID *int64
-		var checked, inPantry, pending int
-		if err := rows.Scan(
-			&item.ID, &item.PlanID, &storeID, &itemID, &item.MealIngredientRefs, &item.DisplayName,
-			&item.BuyQuantity, &item.PackSize, &item.PurchaseUnit,
-			&item.UnitPriceCents, &item.LineTotalCents, &item.PriceSource, &item.Confidence,
-			&checked, &inPantry, &item.PantryQtyUsed, &pending,
-			&item.PackAmount, &item.PackUnit, &item.NeedQuantity,
-		); err != nil {
+		item, err := scanShoppingItem(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		item.StoreID = storeID
-		item.ItemID = itemID
-		item.Checked = checked != 0
-		item.InPantry = inPantry != 0
-		item.Pending = pending != 0
-		out = append(out, &item)
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
-func (s *store) GetShoppingListItem(ctx context.Context, id int64) (*ShoppingListItem, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, plan_id, store_id, item_id, meal_ingredient_refs, display_name,
-		       buy_quantity, pack_size, purchase_unit,
-		       unit_price_cents, line_total_cents, price_source, confidence, checked, in_pantry, pantry_qty_used, pending,
-		       pack_amount, pack_unit, need_quantity
-		FROM shopping_list_items
-		WHERE id = ?`, id)
+// ListShoppingListItems returns only the lines a plan's recipes produced. It
+// is what pricing, rescaling and budget repair work on, so nothing a person
+// added to the list can be repriced, dropped or counted against the meals.
+// Anything that shows or shops the list wants ListShoppingList instead.
+func (s *store) ListShoppingListItems(ctx context.Context, planID int64) ([]*ShoppingListItem, error) {
+	return s.queryShoppingItems(ctx, `plan_id = ? AND household_id IS NULL`, planID)
+}
 
-	var item ShoppingListItem
-	var storeID, itemID *int64
-	var checked, inPantry, pending int
-	err := row.Scan(
-		&item.ID, &item.PlanID, &storeID, &itemID, &item.MealIngredientRefs, &item.DisplayName,
-		&item.BuyQuantity, &item.PackSize, &item.PurchaseUnit,
-		&item.UnitPriceCents, &item.LineTotalCents, &item.PriceSource, &item.Confidence,
-		&checked, &inPantry, &item.PantryQtyUsed, &pending,
-		&item.PackAmount, &item.PackUnit, &item.NeedQuantity,
-	)
+// ListShoppingList returns the whole list to shop from: the plan's lines, the
+// added items settled on that plan, and - when withOpen is set - every added
+// item the household has still to buy. withOpen is false for a past plan,
+// whose list is a record. planID 0 means no plan: just the added items, with
+// the ticked ones kept in view since there is no plan for them to settle on.
+func (s *store) ListShoppingList(ctx context.Context, householdID, planID int64, withOpen bool) ([]*ShoppingListItem, error) {
+	switch {
+	case planID == 0 && !withOpen:
+		return nil, nil
+	case planID == 0:
+		return s.queryShoppingItems(ctx, `household_id = ? AND plan_id IS NULL`, householdID)
+	case !withOpen:
+		return s.queryShoppingItems(ctx, `plan_id = ?`, planID)
+	}
+	return s.queryShoppingItems(ctx,
+		`plan_id = ? OR (household_id = ? AND plan_id IS NULL AND checked = 0 AND in_pantry = 0)`,
+		planID, householdID)
+}
+
+func (s *store) GetShoppingListItem(ctx context.Context, id int64) (*ShoppingListItem, error) {
+	item, err := scanShoppingItem(s.db.QueryRowContext(ctx,
+		`SELECT `+shoppingItemColumns+` FROM shopping_list_items WHERE id = ?`, id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+	return item, err
+}
+
+// SettleAddedItem ties an added item that was just bought (or turned out to be
+// in the cupboard) to the plan being shopped for, so it stays visible on that
+// week's list and its cost counts towards that week. Does nothing to a recipe
+// line or to an added item that is still open. Un-ticking undoes it - see
+// CheckShoppingListItem.
+func (s *store) SettleAddedItem(ctx context.Context, id, planID int64) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE shopping_list_items SET plan_id = ?
+		WHERE id = ? AND household_id IS NOT NULL AND (checked = 1 OR in_pantry = 1)`, planID, id)
+	return err
+}
+
+// DeleteAddedItem removes an item a person added. ErrNotFound when the line
+// does not exist or came from a recipe: those follow the meal plan.
+func (s *store) DeleteAddedItem(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM shopping_list_items WHERE id = ? AND household_id IS NOT NULL`, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	item.StoreID = storeID
-	item.ItemID = itemID
-	item.Checked = checked != 0
-	item.InPantry = inPantry != 0
-	item.Pending = pending != 0
-	return &item, nil
+	return oneRow(res)
 }
 
 // UpdateShoppingListItemPrice rewrites one line's resolved store/item, buy
@@ -173,29 +216,38 @@ func (s *store) SetShoppingListItemNeed(ctx context.Context, id int64, needQuant
 	return err
 }
 
+// CheckShoppingListItem ticks or un-ticks a line. An added item that ends up
+// neither ticked nor "already have" lets go of the plan it was settled on: it
+// is back to being something to buy, whichever week that happens in.
+// MarkShoppingListItemInPantry does the same.
 func (s *store) CheckShoppingListItem(ctx context.Context, id int64, checked bool) error {
 	v := 0
 	if checked {
 		v = 1
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE shopping_list_items SET checked = ? WHERE id = ?`, v, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE shopping_list_items SET checked = ?,
+		plan_id = CASE WHEN household_id IS NOT NULL AND ? = 0 AND in_pantry = 0 THEN NULL ELSE plan_id END
+		WHERE id = ?`, v, v, id)
 	return err
 }
 
+// DeleteShoppingListItems clears a plan's recipe lines ahead of a rebuild.
+// Items a person added are not the plan's to clear.
 func (s *store) DeleteShoppingListItems(ctx context.Context, planID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM shopping_list_items WHERE plan_id = ?`, planID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM shopping_list_items WHERE plan_id = ? AND household_id IS NULL`, planID)
 	return err
 }
 
-// DeleteAllShoppingListItemsForHousehold clears every generated shopping-list
-// line across every plan for a household (Settings → Danger zone), plus the
+// DeleteAllShoppingListItemsForHousehold clears every shopping-list line for
+// a household, generated or added, across every plan (Settings → Danger zone), plus the
 // Home Assistant sync mapping (self-heals: re-added on the next push) and
 // each affected plan's cached total, which would otherwise still show a
 // price for a now-empty list. Plans and meals themselves are untouched.
 func (s *store) DeleteAllShoppingListItemsForHousehold(ctx context.Context, householdID int64) error {
 	if _, err := s.db.ExecContext(ctx, `
 		DELETE FROM shopping_list_items
-		WHERE plan_id IN (SELECT id FROM plans WHERE household_id = ?)`, householdID); err != nil {
+		WHERE household_id = ? OR plan_id IN (SELECT id FROM plans WHERE household_id = ?)`,
+		householdID, householdID); err != nil {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `
@@ -211,7 +263,9 @@ func (s *store) MarkShoppingListItemInPantry(ctx context.Context, id int64, inPa
 	if inPantry {
 		v = 1
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE shopping_list_items SET in_pantry = ? WHERE id = ?`, v, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE shopping_list_items SET in_pantry = ?,
+		plan_id = CASE WHEN household_id IS NOT NULL AND ? = 0 AND checked = 0 THEN NULL ELSE plan_id END
+		WHERE id = ?`, v, v, id)
 	return err
 }
 

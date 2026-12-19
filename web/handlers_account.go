@@ -168,10 +168,12 @@ func (s *Server) handleAccountExport(w http.ResponseWriter, r *http.Request) {
 				po.Meals = append(po.Meals, mealOut{Meal: m, Ingredients: ings})
 			}
 		}
-		po.ShoppingList, _ = s.store.ListShoppingListItems(ctx, p.ID)
+		po.ShoppingList, _ = s.store.ListShoppingList(ctx, hh.ID, p.ID, false)
 		planOuts = append(planOuts, po)
 	}
 	out["plans"] = planOuts
+	// Items people added that are still to buy, which belong to no plan.
+	out["added_list_items"], _ = s.store.ListShoppingList(ctx, hh.ID, 0, true)
 
 	recipes, _ := s.store.ListCatalogRecipes(ctx, hh.ID)
 	recipeOuts := make([]recipeOut, 0, len(recipes))

@@ -1,9 +1,101 @@
 {{/* Shopping-list body, rendered inside the /plan "Shopping list" tab.
      Expects the full pageData as dot; the list view model is .Data.List. */}}
+{{/* One line of the list. Line is a shoppingLineItem. */}}
+{{define "shoppingRow"}}
+{{$ro := .ReadOnly}}
+{{with .Line}}
+<li class="shopping-item{{if .Checked}} shopping-item--checked{{end}}{{if .InPantry}} shopping-item--have{{end}}{{if .Pending}} shopping-item--pending{{end}}" data-id="{{.ID}}" data-total="{{.TotalCents}}">
+    <label class="shopping-item__check">
+        <input type="checkbox" class="shopping-item__checkbox"
+               data-id="{{.ID}}"
+               {{if .Checked}}checked{{end}}
+               {{if $ro}}disabled{{end}}>
+        <span class="shopping-item__name-wrap">
+            <span class="shopping-item__name-row">
+                <span class="shopping-item__name">{{.DisplayName}}</span>
+                {{if not $ro}}
+                <button type="button" class="link-chip link-chip--{{.LinkState}} no-print"
+                        data-match-line data-id="{{.ID}}" data-name="{{.DisplayName}}"
+                        title="{{.LinkLabel}}" aria-label="{{.LinkLabel}}">
+                    {{icon "tag"}}
+                </button>
+                {{end}}
+            </span>
+            {{if .Added}}
+            <span class="shopping-item__meals"><span class="badge badge-muted" title="Added to the list by hand, not from a recipe">Added</span></span>
+            {{end}}
+            {{if .Meals}}
+            <span class="shopping-item__meals">
+                {{range .Meals}}<span class="badge {{.ColorClass}} badge--hoverable" data-meal-id="{{.MealID}}">{{.Title}}{{if gt .Count 1}} x {{.Count}}{{end}}</span>{{end}}
+            </span>
+            {{end}}
+        </span>
+    </label>
+    {{if .Pending}}
+    <span class="shopping-item__qty skel-bar" aria-label="Still pricing this item"></span>
+    <button type="button" class="btn btn-ghost btn-icon btn-sm no-print" disabled
+            title="Still pricing - check back in a moment" aria-label="Still pricing {{.DisplayName}}">
+        {{icon "pencil"}}
+    </button>
+    <button type="button" class="btn btn-ghost btn-icon btn-sm conv-btn no-print"
+            data-conv-btn data-id="{{.ID}}" aria-expanded="false"
+            title="Quick conversions" aria-label="Show quick unit conversions for {{.DisplayName}}">
+        {{icon "swap-horizontal"}}
+    </button>
+    <button type="button" class="btn btn-ghost btn-icon btn-sm no-print" disabled
+            title="Still pricing - check back in a moment" aria-label="Still pricing {{.DisplayName}}">
+        {{icon "check"}}
+    </button>
+    <span class="shopping-item__total skel-bar skel-bar--sm"></span>
+    <span class="badge badge-muted skel-pulse">Pricing…</span>
+    {{else}}
+    <span class="shopping-item__qty">
+        {{.BuyLabel}}
+        {{if .PackLabel}}<span class="shopping-item__pack-note">{{.PackLabel}}</span>{{end}}
+        {{if .PantryNote}}<span class="shopping-item__pantry-note">{{.PantryNote}}</span>{{end}}
+    </span>
+    {{if .PriceLabel}}<span class="shopping-item__unit-price">{{.PriceLabel}}</span>{{end}}
+    {{if not $ro}}
+    <button type="button" class="btn btn-ghost btn-icon btn-sm price-edit-btn no-print"
+            data-id="{{.ID}}" title="Set known price" aria-label="Set known price for {{.DisplayName}}">
+        {{icon "pencil"}}
+    </button>
+    {{end}}
+    <button type="button" class="btn btn-ghost btn-icon btn-sm conv-btn no-print"
+            data-conv-btn data-id="{{.ID}}" aria-expanded="false"
+            title="Quick conversions" aria-label="Show quick unit conversions for {{.DisplayName}}">
+        {{icon "swap-horizontal"}}
+    </button>
+    {{if not $ro}}
+    <button type="button" class="btn btn-ghost btn-icon btn-sm have-btn no-print{{if .InPantry}} have-btn--on{{end}}"
+            data-id="{{.ID}}" data-name="{{.DisplayName}}"
+            data-qty="{{fmtQty .BuyQuantity}}" data-unit="{{.Unit}}"
+            data-have="{{if .InPantry}}1{{else}}0{{end}}"
+            title="{{if .InPantry}}Already in the pantry - not being bought{{else}}I already have this{{end}}"
+            aria-pressed="{{if .InPantry}}true{{else}}false{{end}}"
+            aria-label="Mark {{.DisplayName}} as already in the pantry">
+        {{icon "check"}}
+    </button>
+    {{end}}
+    {{if and .Added (not $ro)}}
+    <button type="button" class="btn btn-ghost btn-icon btn-sm no-print" data-remove-line
+            data-id="{{.ID}}" data-name="{{.DisplayName}}"
+            title="Remove from the list" aria-label="Remove {{.DisplayName}} from the list">
+        {{icon "delete"}}
+    </button>
+    {{end}}
+    <span class="shopping-item__total">{{.TotalLabel}}</span>
+    {{if .PriceVerdict}}<span class="price-verdict {{.PriceVerdictClass}}">{{.PriceVerdict}}</span>{{end}}
+    <span class="badge {{.BadgeClass}}" data-price-source>{{.BadgeText}}</span>
+    {{end}}
+</li>
+{{end}}
+{{end}}
+
 {{define "shoppingListBody"}}
 {{$root := .}}
 {{with .Data.List}}
-{{if not .HasPlan}}
+{{if not (or .HasPlan .HasItems .CanAdd)}}
 <div class="skeleton-card">
     <div class="skeleton-card__illo">{{template "illo-basket"}}</div>
     <h2 class="skeleton-card__title">No shopping list yet</h2>
@@ -15,7 +107,7 @@
 
 <div class="list-toolbar no-print" style="display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0 1rem">
     {{if not $root.Data.ReadOnly}}
-    <a class="btn btn-primary btn-sm" href="/list/shop"
+    <a class="btn btn-primary btn-sm" href="/list/shop" data-keep-week
        title="Shopping mode" aria-label="Open shopping mode">{{icon "cart"}} Shop</a>
     {{end}}
     {{if $root.Data.ReadOnly}}
@@ -32,13 +124,14 @@
     <div class="popover" id="list-menu" data-popover-panel hidden>
         <div class="popover__list">
             <button type="button" class="popover__item" data-print>{{icon "printer"}} Print</button>
-            <a class="popover__item" href="/list/export?format=csv">{{icon "download"}} Export CSV</a>
+            <a class="popover__item" href="/list/export?format=csv" data-keep-week>{{icon "download"}} Export CSV</a>
             {{if not $root.Data.ReadOnly}}
             <button type="button" class="popover__item" id="ha-sync-btn"
                     title="Sync to Home Assistant{{if .HALastSync}} &middot; last synced {{.HALastSync}}{{end}}">
                 {{icon "sync"}} Sync to Home Assistant
             </button>
             {{end}}
+            {{if .HasPlan}}
             <div class="popover__divider"></div>
             {{if not $root.Data.ReadOnly}}
             <button type="button" class="popover__item" id="reprice-btn"
@@ -54,9 +147,32 @@
                     title="See what the last pricing run did, or how the current one is going">
                 {{icon "history"}} Pricing progress
             </button>
+            {{end}}
         </div>
     </div>
 </div>
+
+{{if .CanAdd}}
+{{/* Outside #shopping-list-live on purpose: a refresh of the rows must not
+     wipe what someone is halfway through typing. */}}
+<form class="list-add no-print" id="list-add-form" autocomplete="off">
+    <div class="field list-add__name">
+        <label class="field-label" for="list-add-name">Add an item</label>
+        <input class="field-input" id="list-add-name" name="name" type="text" maxlength="120"
+               placeholder="Paper towels, birthday cake..." required>
+    </div>
+    <div class="field list-add__qty">
+        <label class="field-label" for="list-add-qty">How many</label>
+        <input class="field-input" id="list-add-qty" name="quantity" type="number" step="any" min="0.01" value="1">
+    </div>
+    <div class="field list-add__unit">
+        <label class="field-label" for="list-add-unit">Unit</label>
+        {{template "unitSelect" dict "name" "unit" "id" "list-add-unit" "current" "each"}}
+    </div>
+    <button type="submit" class="btn btn-primary" id="list-add-btn">{{icon "plus"}} Add</button>
+    <p class="field-hint list-add__hint">Stays on the list until you buy or remove it. Your meal plan doesn't change.</p>
+</form>
+{{end}}
 
 {{template "haSetupDialog" $root}}
 
@@ -137,12 +253,21 @@
 </p>
 {{end}}
 
+{{if not (or .HasPlan .HasItems)}}
+<div class="skeleton-card">
+    <div class="skeleton-card__illo">{{template "illo-basket"}}</div>
+    <h2 class="skeleton-card__title">Your list is empty</h2>
+    <p class="skeleton-card__body">
+        Add what you need above, or make a meal plan on the <a href="/plan">Plan</a> tab and its ingredients show up here.
+    </p>
+</div>
+{{else}}
 <div class="shopping-summary{{if .OverBudget}} shopping-summary--over{{end}}">
     <span class="shopping-summary__total">
         {{if .OverBudget}}{{icon "alert"}}{{end}}
         {{.EstimatedLabel}} estimated total
     </span>
-    <span class="shopping-summary__budget">of {{.BudgetLabel}} budget</span>
+    {{if .HasPlan}}<span class="shopping-summary__budget">of {{.BudgetLabel}} budget</span>{{end}}
     <span class="shopping-summary__actual" id="shopping-actual">
         {{icon "check"}} <span id="shopping-actual-value">{{.ActualLabel}}</span> spent
     </span>
@@ -158,81 +283,7 @@
     </div>
     <ul class="shopping-list" role="list">
         {{range .Items}}
-        <li class="shopping-item{{if .Checked}} shopping-item--checked{{end}}{{if .InPantry}} shopping-item--have{{end}}{{if .Pending}} shopping-item--pending{{end}}" data-id="{{.ID}}" data-total="{{.TotalCents}}">
-            <label class="shopping-item__check">
-                <input type="checkbox" class="shopping-item__checkbox"
-                       data-id="{{.ID}}"
-                       {{if .Checked}}checked{{end}}
-                       {{if $root.Data.ReadOnly}}disabled{{end}}>
-                <span class="shopping-item__name-wrap">
-                    <span class="shopping-item__name-row">
-                        <span class="shopping-item__name">{{.DisplayName}}</span>
-                        {{if not $root.Data.ReadOnly}}
-                        <button type="button" class="link-chip link-chip--{{.LinkState}} no-print"
-                                data-match-line data-id="{{.ID}}" data-name="{{.DisplayName}}"
-                                title="{{.LinkLabel}}" aria-label="{{.LinkLabel}}">
-                            {{icon "tag"}}
-                        </button>
-                        {{end}}
-                    </span>
-                    {{if .Meals}}
-                    <span class="shopping-item__meals">
-                        {{range .Meals}}<span class="badge {{.ColorClass}} badge--hoverable" data-meal-id="{{.MealID}}">{{.Title}}{{if gt .Count 1}} x {{.Count}}{{end}}</span>{{end}}
-                    </span>
-                    {{end}}
-                </span>
-            </label>
-            {{if .Pending}}
-            <span class="shopping-item__qty skel-bar" aria-label="Still pricing this item"></span>
-            <button type="button" class="btn btn-ghost btn-icon btn-sm no-print" disabled
-                    title="Still pricing - check back in a moment" aria-label="Still pricing {{.DisplayName}}">
-                {{icon "pencil"}}
-            </button>
-            <button type="button" class="btn btn-ghost btn-icon btn-sm conv-btn no-print"
-                    data-conv-btn data-id="{{.ID}}" aria-expanded="false"
-                    title="Quick conversions" aria-label="Show quick unit conversions for {{.DisplayName}}">
-                {{icon "swap-horizontal"}}
-            </button>
-            <button type="button" class="btn btn-ghost btn-icon btn-sm no-print" disabled
-                    title="Still pricing - check back in a moment" aria-label="Still pricing {{.DisplayName}}">
-                {{icon "check"}}
-            </button>
-            <span class="shopping-item__total skel-bar skel-bar--sm"></span>
-            <span class="badge badge-muted skel-pulse">Pricing…</span>
-            {{else}}
-            <span class="shopping-item__qty">
-                {{.BuyLabel}}
-                {{if .PackLabel}}<span class="shopping-item__pack-note">{{.PackLabel}}</span>{{end}}
-                {{if .PantryNote}}<span class="shopping-item__pantry-note">{{.PantryNote}}</span>{{end}}
-            </span>
-            {{if .PriceLabel}}<span class="shopping-item__unit-price">{{.PriceLabel}}</span>{{end}}
-            {{if not $root.Data.ReadOnly}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm price-edit-btn no-print"
-                    data-id="{{.ID}}" title="Set known price" aria-label="Set known price for {{.DisplayName}}">
-                {{icon "pencil"}}
-            </button>
-            {{end}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm conv-btn no-print"
-                    data-conv-btn data-id="{{.ID}}" aria-expanded="false"
-                    title="Quick conversions" aria-label="Show quick unit conversions for {{.DisplayName}}">
-                {{icon "swap-horizontal"}}
-            </button>
-            {{if not $root.Data.ReadOnly}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm have-btn no-print{{if .InPantry}} have-btn--on{{end}}"
-                    data-id="{{.ID}}" data-name="{{.DisplayName}}"
-                    data-qty="{{fmtQty .BuyQuantity}}" data-unit="{{.Unit}}"
-                    data-have="{{if .InPantry}}1{{else}}0{{end}}"
-                    title="{{if .InPantry}}Already in the pantry - not being bought{{else}}I already have this{{end}}"
-                    aria-pressed="{{if .InPantry}}true{{else}}false{{end}}"
-                    aria-label="Mark {{.DisplayName}} as already in the pantry">
-                {{icon "check"}}
-            </button>
-            {{end}}
-            <span class="shopping-item__total">{{.TotalLabel}}</span>
-            {{if .PriceVerdict}}<span class="price-verdict {{.PriceVerdictClass}}">{{.PriceVerdict}}</span>{{end}}
-            <span class="badge {{.BadgeClass}}">{{.BadgeText}}</span>
-            {{end}}
-        </li>
+        {{template "shoppingRow" dict "Line" . "ReadOnly" $root.Data.ReadOnly}}
         {{end}}
     </ul>
 </section>
@@ -245,65 +296,11 @@
     </div>
     <ul class="shopping-list" role="list">
         {{range .UnassignedItems}}
-        <li class="shopping-item{{if .Checked}} shopping-item--checked{{end}}{{if .InPantry}} shopping-item--have{{end}}{{if .Pending}} shopping-item--pending{{end}}" data-id="{{.ID}}" data-total="{{.TotalCents}}">
-            <label class="shopping-item__check">
-                <input type="checkbox" class="shopping-item__checkbox"
-                       data-id="{{.ID}}"
-                       {{if .Checked}}checked{{end}}
-                       {{if $root.Data.ReadOnly}}disabled{{end}}>
-                <span class="shopping-item__name-wrap">
-                    <span class="shopping-item__name-row">
-                        <span class="shopping-item__name">{{.DisplayName}}</span>
-                        {{if not $root.Data.ReadOnly}}
-                        <button type="button" class="link-chip link-chip--{{.LinkState}} no-print"
-                                data-match-line data-id="{{.ID}}" data-name="{{.DisplayName}}"
-                                title="{{.LinkLabel}}" aria-label="{{.LinkLabel}}">
-                            {{icon "tag"}}
-                        </button>
-                        {{end}}
-                    </span>
-                    {{if .Meals}}
-                    <span class="shopping-item__meals">
-                        {{range .Meals}}<span class="badge {{.ColorClass}} badge--hoverable" data-meal-id="{{.MealID}}">{{.Title}}{{if gt .Count 1}} x {{.Count}}{{end}}</span>{{end}}
-                    </span>
-                    {{end}}
-                </span>
-            </label>
-            <span class="shopping-item__qty">
-                {{.BuyLabel}}
-                {{if .PackLabel}}<span class="shopping-item__pack-note">{{.PackLabel}}</span>{{end}}
-                {{if .PantryNote}}<span class="shopping-item__pantry-note">{{.PantryNote}}</span>{{end}}
-            </span>
-            {{if .PriceLabel}}<span class="shopping-item__unit-price">{{.PriceLabel}}</span>{{end}}
-            {{if not $root.Data.ReadOnly}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm price-edit-btn no-print"
-                    data-id="{{.ID}}" title="Set known price" aria-label="Set known price for {{.DisplayName}}">
-                {{icon "pencil"}}
-            </button>
-            {{end}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm conv-btn no-print"
-                    data-conv-btn data-id="{{.ID}}" aria-expanded="false"
-                    title="Quick conversions" aria-label="Show quick unit conversions for {{.DisplayName}}">
-                {{icon "swap-horizontal"}}
-            </button>
-            {{if not $root.Data.ReadOnly}}
-            <button type="button" class="btn btn-ghost btn-icon btn-sm have-btn no-print{{if .InPantry}} have-btn--on{{end}}"
-                    data-id="{{.ID}}" data-name="{{.DisplayName}}"
-                    data-qty="{{fmtQty .BuyQuantity}}" data-unit="{{.Unit}}"
-                    data-have="{{if .InPantry}}1{{else}}0{{end}}"
-                    title="{{if .InPantry}}Already in the pantry - not being bought{{else}}I already have this{{end}}"
-                    aria-pressed="{{if .InPantry}}true{{else}}false{{end}}"
-                    aria-label="Mark {{.DisplayName}} as already in the pantry">
-                {{icon "check"}}
-            </button>
-            {{end}}
-            <span class="shopping-item__total">{{.TotalLabel}}</span>
-            {{if .PriceVerdict}}<span class="price-verdict {{.PriceVerdictClass}}">{{.PriceVerdict}}</span>{{end}}
-            <span class="badge {{.BadgeClass}}">{{.BadgeText}}</span>
-        </li>
+        {{template "shoppingRow" dict "Line" . "ReadOnly" $root.Data.ReadOnly}}
         {{end}}
     </ul>
 </section>
+{{end}}
 {{end}}
 </div><!-- /#shopping-list-live -->
 
@@ -395,7 +392,7 @@
     window.toggleCheck = function(cb) {
         var id = cb.dataset.id;
         var checked = cb.checked ? '1' : '0';
-        fetch('/list/' + id + '/check', {
+        fetch('/list/' + id + '/check' + window.location.search, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrfToken },
             body: 'checked=' + checked,
@@ -636,7 +633,7 @@
             body += '&quantity=' + encodeURIComponent(quantity) +
                     '&unit=' + encodeURIComponent(btn.dataset.unit || '');
         }
-        return fetch('/list/' + btn.dataset.id + '/have', {
+        return fetch('/list/' + btn.dataset.id + '/have' + window.location.search, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrfToken },
             body: body,
@@ -663,6 +660,61 @@
         if (haveQty) haveQty.value = btn.dataset.qty || '';
         if (haveUnit) haveUnit.textContent = btn.dataset.unit || '';
         window.goeat.openModal('have-it');
+    });
+
+    // ── Added items ──────────────────────────────────────────────────────
+    // Things no recipe called for. They belong to the household, so adding or
+    // removing one never touches the plan - only these rows need refreshing.
+    var addForm = document.getElementById('list-add-form');
+    if (addForm) {
+        addForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var addBtn = document.getElementById('list-add-btn');
+            var addName = document.getElementById('list-add-name');
+            if (!addName.value.trim()) return;
+            addBtn.disabled = true;
+            fetch('/list/items', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrfToken },
+                body: new URLSearchParams(new FormData(addForm)).toString(),
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d.ok) { toast(d.error || 'Could not add that', 'error'); return; }
+                    toast(d.message, 'success');
+                    // Ready for the next one: lists get typed in runs.
+                    addForm.reset();
+                    addName.focus();
+                    return refreshLive().catch(function () {});
+                })
+                .catch(function () { toast('Could not add that', 'error'); })
+                .finally(function () { addBtn.disabled = false; });
+        });
+    }
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-remove-line]');
+        if (!btn) return;
+        btn.disabled = true;
+        fetch('/list/' + btn.dataset.id + '/delete', {
+            method: 'POST',
+            headers: { 'X-CSRF-Token': csrfToken },
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (!d.ok) { btn.disabled = false; toast(d.error || 'Could not remove that', 'error'); return; }
+                toast('Removed ' + btn.dataset.name, 'success');
+                return refreshLive().catch(function () {});
+            })
+            .catch(function () { btn.disabled = false; toast('Could not remove that', 'error'); });
+    });
+
+    // Shop mode and the export open the same week's list as this page.
+    document.querySelectorAll('a[data-keep-week]').forEach(function (a) {
+        var week = new URLSearchParams(window.location.search).get('week');
+        if (!week) return;
+        var u = new URL(a.href);
+        u.searchParams.set('week', week);
+        a.href = u.pathname + u.search;
     });
 
     var haveSave = document.getElementById('have-it-save');
@@ -937,7 +989,7 @@
                     if (li && d.line) {
                         var priceEl = li.querySelector('.shopping-item__unit-price');
                         var totalEl = li.querySelector('.shopping-item__total');
-                        var badgeEl = li.querySelector('.badge');
+                        var badgeEl = li.querySelector('[data-price-source]');
                         if (totalEl) totalEl.textContent = d.line.TotalLabel;
                         if (badgeEl) {
                             badgeEl.textContent = d.line.BadgeText;

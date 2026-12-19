@@ -43,7 +43,7 @@ func (s *Server) handleItemMatchOptions(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := r.Context()
 
-	line := s.shoppingLineByID(ctx, hh.ID, id)
+	line, _ := s.loadOwnedShoppingListItem(ctx, hh, id)
 	if line == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "line not found"})
 		return
@@ -125,7 +125,7 @@ func (s *Server) handleItemMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
-	line := s.shoppingLineByID(ctx, hh.ID, id)
+	line, _ := s.loadOwnedShoppingListItem(ctx, hh, id)
 	if line == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "line not found"})
 		return

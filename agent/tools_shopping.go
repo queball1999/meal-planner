@@ -18,7 +18,7 @@ import (
 // ambiguous name errors with the candidates rather than picking one, because
 // setting a price on the wrong line is silent and wrong for a whole week.
 func findListLine(ctx context.Context, s *Session, planID, id int64, name string) (*db.ShoppingListItem, error) {
-	lines, err := s.Store.ListShoppingListItems(ctx, planID)
+	lines, err := s.Store.ListShoppingList(ctx, s.HouseholdID, planID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,23 @@ func findListLine(ctx context.Context, s *Session, planID, id int64, name string
 	}
 }
 
+// listPlan is the plan the shopping list is being read alongside. Unlike
+// currentPlan, having none is fine - the list then holds just the items people
+// added - and comes back as an empty plan with ID 0.
+func listPlan(ctx context.Context, s *Session) (*db.Plan, error) {
+	if s.PlanID == 0 {
+		p, err := s.Store.GetLatestPlan(ctx, s.HouseholdID)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			return &db.Plan{}, nil
+		}
+		return p, nil
+	}
+	return currentPlan(ctx, s)
+}
+
 func dollars(cents int64) string {
 	return fmt.Sprintf("$%.2f", float64(cents)/100)
 }
@@ -72,11 +89,11 @@ func RegisterShoppingTools(r *Registry) {
 		Name:        "read_shopping_list",
 		Description: "Read the current shopping list: every line with its quantity, price, whether it is already checked off, and whether the household already has it.",
 		Run: func(ctx context.Context, s *Session, _ json.RawMessage) (Result, error) {
-			p, err := currentPlan(ctx, s)
+			p, err := listPlan(ctx, s)
 			if err != nil {
 				return Result{}, err
 			}
-			lines, err := s.Store.ListShoppingListItems(ctx, p.ID)
+			lines, err := s.Store.ListShoppingList(ctx, s.HouseholdID, p.ID, true)
 			if err != nil {
 				return Result{}, err
 			}
@@ -96,22 +113,25 @@ func RegisterShoppingTools(r *Registry) {
 					// already own.
 					"checked_off":  ln.Checked,
 					"already_have": ln.InPantry,
+					// Put there by a person, not a recipe: only these can be
+					// removed outright.
+					"added_by_hand": ln.Added,
 				})
 			}
-			return Result{
-				Summary: fmt.Sprintf("Read the shopping list: %d lines, %s to buy (budget %s).",
-					len(out), dollars(total), dollars(p.BudgetCents)),
-				Data: map[string]any{
-					"lines": out, "total": dollars(total), "budget": dollars(p.BudgetCents),
-					"over_budget": total > p.BudgetCents,
-				},
-			}, nil
+			data := map[string]any{"lines": out, "total": dollars(total)}
+			summary := fmt.Sprintf("Read the shopping list: %d lines, %s to buy", len(out), dollars(total))
+			if p.ID != 0 {
+				data["budget"] = dollars(p.BudgetCents)
+				data["over_budget"] = total > p.BudgetCents
+				summary += fmt.Sprintf(" (budget %s)", dollars(p.BudgetCents))
+			}
+			return Result{Summary: summary + ".", Data: data}, nil
 		},
 	})
 
 	r.Register(&Tool{
 		Name:        "add_list_item",
-		Description: "Add a one-off item to the shopping list - something the household needs that no recipe called for.",
+		Description: "Add a one-off item to the shopping list - something the household needs that no recipe called for. It stays on the list until bought or removed, and never changes the meal plan. Works without a meal plan.",
 		Params: map[string]Param{
 			"name":     {Type: "string", Description: "What to buy, as it would be written on a list."},
 			"quantity": {Type: "number", Description: "How much. Defaults to 1."},
@@ -130,45 +150,14 @@ func RegisterShoppingTools(r *Registry) {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return Result{}, err
 			}
-			name := strings.TrimSpace(a.Name)
-			if name == "" {
-				return Result{}, fmt.Errorf("what should be added?")
-			}
-			p, err := currentPlan(ctx, s)
+			cents := int64(math.Round(a.Price * 100))
+			ln, err := catalog.AddToList(ctx, s.Store, s.HouseholdID, catalog.ListAdd{
+				Name: a.Name, Quantity: a.Quantity, Unit: a.Unit, PriceCents: cents,
+			})
 			if err != nil {
 				return Result{}, err
 			}
-			qty := a.Quantity
-			if qty <= 0 {
-				qty = 1
-			}
-			unit := strings.TrimSpace(a.Unit)
-			if unit == "" {
-				unit = "each"
-			}
-			cents := int64(math.Round(a.Price * 100))
-
-			var itemID *int64
-			if it, _ := catalog.EnsureItem(ctx, s.Store, s.HouseholdID, name); it != nil {
-				itemID = &it.ID
-			}
-
-			if _, err := s.Store.CreateShoppingListItem(ctx, db.CreateShoppingListItemParams{
-				PlanID:         p.ID,
-				ItemID:         itemID,
-				DisplayName:    name,
-				BuyQuantity:    qty,
-				PackSize:       1,
-				NeedQuantity:   qty,
-				PurchaseUnit:   unit,
-				UnitPriceCents: cents,
-				LineTotalCents: int64(math.Round(float64(cents) * qty)),
-				PriceSource:    "manual",
-				Confidence:     "manual",
-			}); err != nil {
-				return Result{}, err
-			}
-			summary := fmt.Sprintf("Added %s %s of %s to the shopping list.", pricing.FormatQty(qty), unit, name)
+			summary := fmt.Sprintf("Added %s %s of %s to the shopping list.", pricing.FormatQty(ln.NeedQuantity), ln.PurchaseUnit, ln.DisplayName)
 			if cents > 0 {
 				summary += " at " + dollars(cents) + " each"
 			}
@@ -192,7 +181,7 @@ func RegisterShoppingTools(r *Registry) {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return Result{}, err
 			}
-			p, err := currentPlan(ctx, s)
+			p, err := listPlan(ctx, s)
 			if err != nil {
 				return Result{}, err
 			}
@@ -225,7 +214,7 @@ func RegisterShoppingTools(r *Registry) {
 			if err := json.Unmarshal(args, &a); err != nil {
 				return Result{}, err
 			}
-			p, err := currentPlan(ctx, s)
+			p, err := listPlan(ctx, s)
 			if err != nil {
 				return Result{}, err
 			}
@@ -239,6 +228,11 @@ func RegisterShoppingTools(r *Registry) {
 			}
 			if err := s.Store.MarkShoppingListItemInPantry(ctx, ln.ID, have); err != nil {
 				return Result{}, err
+			}
+			if have && ln.Added && p.ID != 0 {
+				if err := s.Store.SettleAddedItem(ctx, ln.ID, p.ID); err != nil {
+					return Result{}, err
+				}
 			}
 			if have {
 				return Result{Summary: fmt.Sprintf("Marked %q as already in the pantry - it is off the total.", ln.DisplayName)}, nil
@@ -269,7 +263,7 @@ func RegisterShoppingTools(r *Registry) {
 			if a.Price < 0 {
 				return Result{}, fmt.Errorf("a price cannot be negative")
 			}
-			p, err := currentPlan(ctx, s)
+			p, err := listPlan(ctx, s)
 			if err != nil {
 				return Result{}, err
 			}

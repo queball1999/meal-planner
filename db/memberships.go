@@ -201,7 +201,7 @@ const (
 var ownershipQueries = map[ResourceKind]string{
 	ResPlan:         `SELECT household_id FROM plans WHERE id = ?`,
 	ResMeal:         `SELECT p.household_id FROM meals m JOIN plans p ON p.id = m.plan_id WHERE m.id = ?`,
-	ResShoppingItem: `SELECT p.household_id FROM shopping_list_items s JOIN plans p ON p.id = s.plan_id WHERE s.id = ?`,
+	ResShoppingItem: `SELECT COALESCE(s.household_id, p.household_id) FROM shopping_list_items s LEFT JOIN plans p ON p.id = s.plan_id WHERE s.id = ?`,
 	ResPantryItem:   `SELECT household_id FROM pantry_items WHERE id = ?`,
 	ResItem:         `SELECT household_id FROM items WHERE id = ?`,
 	ResRecipe:       `SELECT household_id FROM catalog_recipes WHERE id = ?`,

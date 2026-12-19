@@ -107,13 +107,6 @@ func (s *Server) quickAddToPantry(w http.ResponseWriter, r *http.Request, hh *db
 func (s *Server) quickAddToList(w http.ResponseWriter, r *http.Request, hh *db.Household, item *db.Item, qty float64, cents int64) {
 	ctx := r.Context()
 
-	p, _ := s.store.GetLatestPlan(ctx, hh.ID)
-	if p == nil {
-		s.setNotify(w, NotifyWarning, "There's no shopping list yet - generate a plan first.")
-		http.Redirect(w, r, r.FormValue("redirect_to"), http.StatusSeeOther)
-		return
-	}
-
 	source, confidence := "manual", "manual"
 	if cents == 0 {
 		// Nothing typed: fall back to whatever price the app already knows for
@@ -127,7 +120,7 @@ func (s *Server) quickAddToList(w http.ResponseWriter, r *http.Request, hh *db.H
 	}
 
 	if _, err := s.store.CreateShoppingListItem(ctx, db.CreateShoppingListItemParams{
-		PlanID:         p.ID,
+		HouseholdID:    hh.ID,
 		ItemID:         &item.ID,
 		DisplayName:    item.Name,
 		BuyQuantity:    qty,

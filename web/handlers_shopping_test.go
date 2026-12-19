@@ -67,7 +67,7 @@ func TestBuildShoppingListView_StoppedPricingOutlivesTheRequest(t *testing.T) {
 	t.Cleanup(resetPricingStopped)
 
 	// Before stopping: a genuinely pending row reports "still pricing".
-	view := s.buildShoppingListView(ctx, hh, p, false)
+	view := s.buildShoppingListView(ctx, hh, p, false, false)
 	if !view.Pricing {
 		t.Fatal("expected Pricing=true before stop, with a pending row on the list")
 	}
@@ -81,7 +81,7 @@ func TestBuildShoppingListView_StoppedPricingOutlivesTheRequest(t *testing.T) {
 	// must still remember the plan was stopped either way.
 	plan.StopPricing(p.ID)
 
-	view = s.buildShoppingListView(ctx, hh, p, false)
+	view = s.buildShoppingListView(ctx, hh, p, false, false)
 	if view.Pricing {
 		t.Fatal("expected Pricing=false once pricing was stopped, even with a row still pending in the database")
 	}

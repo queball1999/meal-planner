@@ -127,13 +127,11 @@ func (s *Server) handleInStore(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
-	p, _ := s.store.GetLatestPlan(ctx, hh.ID)
-	if p == nil {
+	p, lines := s.listForRequest(ctx, hh, r)
+	if p.ID == 0 && len(lines) == 0 {
 		s.render(w, r, "instore", instorePageData{})
 		return
 	}
-
-	lines, _ := s.store.ListShoppingListItems(ctx, p.ID)
 	stores, _ := s.store.ListStores(ctx, hh.ID)
 	storeNames := make(map[int64]string, len(stores))
 	for _, st := range stores {
@@ -181,7 +179,7 @@ func (s *Server) handleInStore(w http.ResponseWriter, r *http.Request) {
 			store = storeNames[*ln.StoreID]
 		}
 		qtyUnit := ln.PurchaseUnit
-		if ln.ItemID != nil {
+		if ln.ItemID != nil && !ln.Added {
 			if su := unitByItem[*ln.ItemID]; su != "" {
 				qtyUnit = su
 			}

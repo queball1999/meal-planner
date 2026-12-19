@@ -9,6 +9,36 @@
 'use strict';
 
 (function () {
+    // Adding an item reloads: which aisle it lands in is the server's call.
+    // Wired before the list check below, since it also works on an empty page.
+    const addForm = document.getElementById('instore-add');
+    if (addForm) {
+        const name = document.getElementById('instore-add-name');
+        const btn = addForm.querySelector('button');
+        addForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            if (!name.value.trim()) return;
+            btn.disabled = true;
+            fetch('/list/items', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'X-CSRF-Token': csrf(),
+                },
+                body: 'name=' + encodeURIComponent(name.value.trim()),
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d.ok) throw new Error(d.error);
+                    window.location.reload();
+                })
+                .catch(function (err) {
+                    btn.disabled = false;
+                    if (window.showToast) window.showToast((err && err.message) || 'Could not add that - check your signal', 'error');
+                });
+        });
+    }
+
     const root = document.getElementById('instore');
     if (!root) return;
 
@@ -124,7 +154,7 @@
         // round trip over shop wi-fi is not something to wait on.
         setChecked(row, on);
 
-        fetch('/list/' + row.dataset.id + '/check', {
+        fetch('/list/' + row.dataset.id + '/check' + window.location.search, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',

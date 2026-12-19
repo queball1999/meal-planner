@@ -392,3 +392,45 @@ func TestPing(t *testing.T) {
 		t.Fatalf("ping: %v", err)
 	}
 }
+
+// An added item syncs without a plan, beside a recipe line for the same thing,
+// and ticking it in HA ticks only it.
+func TestSyncAddedItems(t *testing.T) {
+	ctx := context.Background()
+	store, hh := newStore(t)
+	ha := &fakeHA{}
+	client := NewClient(ha.server(t).URL, "tok")
+	hc := settings.HAConfig{TodoEntity: "todo.x", ItemFormat: "name_qty"}
+
+	added, err := store.CreateShoppingListItem(ctx, db.CreateShoppingListItemParams{
+		HouseholdID: hh.ID, DisplayName: "milk", BuyQuantity: 1, PurchaseUnit: "each", PriceSource: "manual", Confidence: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := PushList(ctx, store, client, hc, hh); err != nil || res.Pushed != 1 {
+		t.Fatalf("push with no plan: %+v %v", res, err)
+	}
+
+	p, err := store.CreatePlan(ctx, db.CreatePlanParams{HouseholdID: hh.ID, WeekStart: "2099-01-04", WeekEnd: "2099-01-10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe, err := store.CreateShoppingListItem(ctx, db.CreateShoppingListItemParams{
+		PlanID: p.ID, MealIngredientRefs: "[1]", DisplayName: "milk", BuyQuantity: 2, PurchaseUnit: "cup", PriceSource: "manual", Confidence: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := PushList(ctx, store, client, hc, hh); err != nil || res.Pushed != 1 || res.Removed != 0 {
+		t.Fatalf("push with a plan: %+v %v", res, err)
+	}
+
+	ha.complete("1 milk")
+	if _, err := PullList(ctx, store, client, hc, hh); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := store.GetShoppingListItem(ctx, added.ID)
+	r, _ := store.GetShoppingListItem(ctx, recipe.ID)
+	if !a.Checked || a.PlanID != p.ID || r.Checked {
+		t.Errorf("added checked=%v plan=%d, recipe checked=%v; want true, %d, false", a.Checked, a.PlanID, r.Checked, p.ID)
+	}
+}

@@ -381,8 +381,9 @@ func (s *Server) handlePlanListFragment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	p, readOnly := s.resolvePlanForRequest(ctx, hh, r)
-	listView := s.buildShoppingListView(ctx, hh, p, readOnly)
+	p, past := s.resolvePlanWeek(ctx, hh, r)
+	readOnly := past || !middleware.CanEdit(r)
+	listView := s.buildShoppingListView(ctx, hh, p, readOnly, past)
 	s.renderFragment(w, r, "shoppingListBody", "list", planPageData{
 		HasPlan:  listView.HasPlan,
 		Tab:      "list",
@@ -428,11 +429,12 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 	// always agree on which week they're showing - switching tabs used to
 	// silently drop back to the latest week's shopping list even while
 	// viewing a past plan.
-	p, readOnly := s.resolvePlanForRequest(ctx, hh, r)
+	p, past := s.resolvePlanWeek(ctx, hh, r)
+	readOnly := past || !middleware.CanEdit(r)
 
 	var listView *shoppingListPageData
 	if tab == "list" {
-		v := s.buildShoppingListView(ctx, hh, p, readOnly)
+		v := s.buildShoppingListView(ctx, hh, p, readOnly, past)
 		listView = &v
 	}
 
@@ -479,6 +481,7 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderWithPage(w, r, "plan", planNavSlug(tab), planPageData{
 			HasPlan:         false,
+			ReadOnly:        readOnly,
 			HasLLM:          s.llmGen() != nil,
 			Tab:             tab,
 			List:            listView,

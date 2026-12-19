@@ -127,9 +127,10 @@ func fmtQty(v any) string {
 
 // lineStockUnit is the unit a shopping line's quantities are stored in: the
 // linked item's stock unit, or the purchase unit for an unlinked line (which
-// was never converted, so the two agree).
+// was never converted, so the two agree). An added item keeps the unit it was
+// added in: "2 gallon" milk stays that whatever the catalog counts milk in.
 func lineStockUnit(item *db.ShoppingListItem, linked *db.Item) string {
-	if linked != nil && linked.StockUnit != "" {
+	if !item.Added && linked != nil && linked.StockUnit != "" {
 		return linked.StockUnit
 	}
 	return item.PurchaseUnit

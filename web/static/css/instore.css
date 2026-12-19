@@ -190,3 +190,26 @@
 @media print {
   .instore-bar { display: none; }
 }
+
+.instore-add {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+}
+
+.instore-add .field-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+}
+
+@media print {
+  .instore-add { display: none; }
+}
+
+.instore-add .field-input:focus {
+  border-color: var(--border);
+  box-shadow: none;
+  outline: none;
+  background: var(--accent-bg);
+}

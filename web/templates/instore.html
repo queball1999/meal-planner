@@ -1,13 +1,26 @@
 {{define "title"}}Shopping - {{.AppName}}{{end}}
+{{/* Remembering the milk happens in the shop. Name only: a quantity can be
+     typed on the full list. */}}
+{{define "instoreAdd"}}
+{{if .CanEdit}}
+<form class="instore-add" id="instore-add" autocomplete="off">
+    <input class="field-input" id="instore-add-name" name="name" type="text" maxlength="120"
+           placeholder="Add an item" aria-label="Add an item to the list" required>
+    <button type="submit" class="btn btn-primary">{{icon "plus"}} Add</button>
+</form>
+{{end}}
+{{end}}
+
 {{define "content"}}
 
 {{if not .Data.HasPlan}}
+{{template "instoreAdd" .}}
 <div class="skeleton-card">
     <div class="skeleton-card__illo">{{template "illo-basket"}}</div>
     <h2 class="skeleton-card__title">Nothing to shop for yet</h2>
     <p class="skeleton-card__body">
-        Generate a meal plan and its shopping list will show up here, sorted
-        into the order you walk the shop.
+        Add an item, or make a meal plan. Your list shows up here, sorted into
+        the order you walk the shop.
     </p>
     <a href="/plan" class="btn btn-primary">{{icon "calendar"}} Go to the plan</a>
 </div>
@@ -34,6 +47,8 @@
         <span class="toggle-label">Hide checked items</span>
     </label>
 </div>
+
+{{template "instoreAdd" .}}
 
 <div class="instore" id="instore">
     {{range .Data.Aisles}}
@@ -88,14 +103,14 @@
         <div class="skeleton-card__illo">{{template "illo-done"}}</div>
         <h2 class="skeleton-card__title">Nothing to buy</h2>
         <p class="skeleton-card__body">
-            Every line on this week's list is already in your pantry.
+            Nothing on this week's list is left to buy.
         </p>
     </div>
     {{end}}
 </div>
 
-<form id="csrf-form" hidden>{{.CSRFField}}</form>
-<script src="/static/js/instore.js" defer></script>
 {{end}}
 
+<form id="csrf-form" hidden>{{.CSRFField}}</form>
+<script src="/static/js/instore.js" defer></script>
 {{end}}

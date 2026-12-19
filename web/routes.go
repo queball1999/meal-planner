@@ -99,6 +99,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("GET /list/export", view(http.HandlerFunc(s.handleShoppingListExport)))
 	mux.Handle("POST /list/sync", edit(http.HandlerFunc(s.handleListSync)))
 	mux.Handle("GET /list/sync/status", view(http.HandlerFunc(s.handleListSyncStatus)))
+	mux.Handle("POST /list/items", edit(http.HandlerFunc(s.handleShoppingListAdd)))
+	mux.Handle("POST /list/{id}/delete", edit(http.HandlerFunc(s.handleShoppingListRemove)))
 	mux.Handle("POST /list/{id}/check", edit(http.HandlerFunc(s.handleShoppingListCheck)))
 	mux.Handle("POST /list/{id}/have", edit(http.HandlerFunc(s.handleShoppingListHave)))
 	mux.Handle("GET /list/{id}/match", view(http.HandlerFunc(s.handleItemMatchOptions)))

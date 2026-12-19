@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"goeat/db"
 	"goeat/pricing"
@@ -21,8 +22,14 @@ type Result struct {
 	UncheckedIDs []int64 // shopping_list_item IDs newly marked not-done
 }
 
-// termFor returns the normalized grocery term for a shopping-list line.
+// termFor returns the key a shopping-list line is mapped to its to-do item by:
+// the normalized grocery term, which survives a plan's lines being rebuilt. An
+// added item is keyed by its own id instead - it is never rebuilt, and milk
+// someone added beside the milk a recipe needs is two things to tick off.
 func termFor(ctx context.Context, store db.Store, it *db.ShoppingListItem) string {
+	if it.Added {
+		return fmt.Sprintf("added:%d", it.ID)
+	}
 	if it.ItemID != nil {
 		if item, _ := store.GetItem(ctx, *it.ItemID); item != nil && item.NormalizedTerm != "" {
 			return item.NormalizedTerm
@@ -51,6 +58,14 @@ func label(it *db.ShoppingListItem, format string) string {
 	return fmt.Sprintf("%s %s %s", qty, unit, name)
 }
 
+// planID is p's id, or 0 - "no plan", to ListShoppingList - when there is none.
+func planID(p *db.Plan) int64 {
+	if p == nil {
+		return 0
+	}
+	return p.ID
+}
+
 // PushList sends the household's current shopping list to Home Assistant:
 // adds missing items, mirrors the checked state, and removes lines that have
 // dropped off the plan. The app owns list membership; HA owns completion.
@@ -60,10 +75,7 @@ func PushList(ctx context.Context, store db.Store, client *Client, hc settings.H
 	if err != nil {
 		return res, err
 	}
-	if plan == nil {
-		return res, nil
-	}
-	lines, err := store.ListShoppingListItems(ctx, plan.ID)
+	lines, err := store.ListShoppingList(ctx, hh.ID, planID(plan), true)
 	if err != nil {
 		return res, err
 	}
@@ -194,17 +206,17 @@ func PullList(ctx context.Context, store db.Store, client *Client, hc settings.H
 	}
 
 	plan, err := store.GetLatestPlan(ctx, hh.ID)
-	if err != nil || plan == nil {
+	if err != nil {
 		return res, err
 	}
-	lines, err := store.ListShoppingListItems(ctx, plan.ID)
+	lines, err := store.ListShoppingList(ctx, hh.ID, planID(plan), true)
 	if err != nil {
 		return res, err
 	}
 	lineByItemID := map[int64]*db.ShoppingListItem{}
 	lineByTerm := map[string]*db.ShoppingListItem{}
 	for _, ln := range lines {
-		if ln.ItemID != nil {
+		if ln.ItemID != nil && !ln.Added {
 			lineByItemID[*ln.ItemID] = ln
 		}
 		lineByTerm[termFor(ctx, store, ln)] = ln
@@ -224,11 +236,15 @@ func PullList(ctx context.Context, store db.Store, client *Client, hc settings.H
 		}
 
 		var ln *db.ShoppingListItem
-		if row.ItemID != nil {
-			ln = lineByItemID[*row.ItemID]
-		}
-		if ln == nil {
+		if strings.HasPrefix(row.NormalizedTerm, "added:") {
 			ln = lineByTerm[row.NormalizedTerm]
+		} else {
+			if row.ItemID != nil {
+				ln = lineByItemID[*row.ItemID]
+			}
+			if ln == nil {
+				ln = lineByTerm[row.NormalizedTerm]
+			}
 		}
 		if ln == nil {
 			continue
@@ -245,6 +261,13 @@ func PullList(ctx context.Context, store db.Store, client *Client, hc settings.H
 			// runs after this) tells it otherwise.
 			if err := store.CheckShoppingListItem(ctx, ln.ID, true); err == nil {
 				res.Checked++
+				// Bought: it belongs to the week being shopped for now, unless
+				// that plan is already over.
+				if ln.Added && plan != nil && plan.WeekEnd >= time.Now().UTC().Format("2006-01-02") {
+					if err := store.SettleAddedItem(ctx, ln.ID, plan.ID); err != nil {
+						log.Printf("ha sync: settle added item %d: %v", ln.ID, err)
+					}
+				}
 				res.CheckedIDs = append(res.CheckedIDs, ln.ID)
 				_ = store.SetHASyncPulled(ctx, row.ID, haStatus, true)
 			}

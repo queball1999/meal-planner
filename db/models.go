@@ -648,8 +648,11 @@ type ScrapeClearance struct {
 
 // ShoppingListItem is one priced buy-line on a plan's shopping list (§5.1, §6.4).
 type ShoppingListItem struct {
-	ID                 int64
-	PlanID             int64
+	ID     int64
+	PlanID int64 // 0 for an added item still to buy
+	// Added marks an item a person put on the list, rather than one a recipe
+	// called for (00046). It belongs to the household, not to a plan.
+	Added              bool
 	StoreID            *int64
 	MealIngredientRefs string // JSON []int64
 	DisplayName        string
@@ -761,7 +764,10 @@ type UpdateScrapeConfigParams struct {
 
 // CreateShoppingListItemParams bundles inputs for one shopping list line.
 type CreateShoppingListItemParams struct {
-	PlanID             int64
+	PlanID int64
+	// HouseholdID is set, and PlanID left 0, for an item a person is adding;
+	// a recipe line sets PlanID alone.
+	HouseholdID        int64
 	StoreID            *int64
 	ItemID             *int64
 	MealIngredientRefs string
@@ -788,6 +794,10 @@ type CreateShoppingListItemParams struct {
 	Pending bool
 	// NeedQuantity: see ShoppingListItem.NeedQuantity.
 	NeedQuantity float64
+	// PackAmount/PackUnit: see ShoppingListItem. Set when the line is created
+	// already priced from a known package.
+	PackAmount float64
+	PackUnit   string
 }
 
 // ── Items catalog + quantity conversions (00010_items.sql) ───────────────────

@@ -217,6 +217,9 @@ type Store interface {
 
 	CreateShoppingListItem(ctx context.Context, p CreateShoppingListItemParams) (*ShoppingListItem, error)
 	ListShoppingListItems(ctx context.Context, planID int64) ([]*ShoppingListItem, error)
+	ListShoppingList(ctx context.Context, householdID, planID int64, withOpen bool) ([]*ShoppingListItem, error)
+	SettleAddedItem(ctx context.Context, id, planID int64) error
+	DeleteAddedItem(ctx context.Context, id int64) error
 	GetShoppingListItem(ctx context.Context, id int64) (*ShoppingListItem, error)
 	UpdateShoppingListItemPrice(ctx context.Context, p UpdateShoppingListItemPriceParams) error
 	UpdateShoppingListItemQuantity(ctx context.Context, id int64, needQuantity, buyQuantity, packSize float64, lineTotalCents int64, pantryQtyUsed float64, inPantry bool) error
