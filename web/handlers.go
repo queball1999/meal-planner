@@ -104,7 +104,7 @@ type calDayCell struct {
 
 type calMeal struct {
 	MealID int64
-	Slot   string // breakfast | lunch | dinner
+	Slot   string // one of db.MealSlots
 	Title  string
 }
 

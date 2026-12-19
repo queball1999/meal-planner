@@ -63,6 +63,9 @@ func (s *store) ListIngredientsByMeal(ctx context.Context, mealID int64) ([]*Mea
 // the model tends to list pseudo-ingredients for them anyway ("chicken rice
 // bake mix") that would otherwise land on the list as real items.
 //
+// A side dish's ingredients are in, and follow the meal it is served with: a
+// skipped dinner takes its sides off the list too.
+//
 // LEFT JOIN, not JOIN, on plan_days: a plan generated before day rows existed
 // (or one whose seed failed) has meals with no matching plan_days row, and an
 // inner join would silently drop every ingredient in the plan.
@@ -71,10 +74,12 @@ func (s *store) ListIngredientsByPlan(ctx context.Context, planID int64) ([]*Mea
 		SELECT mi.id, mi.meal_id, mi.name, mi.quantity, mi.base_quantity, mi.unit, mi.normalized_term, mi.item_id, mi.est_price_cents
 		FROM meal_ingredients mi
 		JOIN meals m ON m.id = mi.meal_id
+		LEFT JOIN meals main ON main.id = m.side_of_meal_id
 		LEFT JOIN plan_days pd ON pd.plan_id = m.plan_id AND pd.date = m.day
 		WHERE m.plan_id = ?
 		  AND COALESCE(pd.status, 'cooking') = 'cooking'
 		  AND m.status = 'cooking'
+		  AND COALESCE(main.status, 'cooking') = 'cooking'
 		  AND m.is_leftover = 0
 		ORDER BY mi.meal_id, mi.id`, planID)
 	if err != nil {

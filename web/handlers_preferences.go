@@ -52,11 +52,32 @@ func standingRows(asks []db.MealAsk) []standingRow {
 	out := make([]standingRow, 0, len(asks))
 	for i, a := range asks {
 		where := "Any meal, once a week"
-		if len(a.Slots) > 0 {
-			labels := make([]string, len(a.Slots))
-			for j, sl := range a.Slots {
-				labels[j] = strings.ToLower(slotLabels[sl])
+		labels := make([]string, len(a.Slots))
+		for j, sl := range a.Slots {
+			labels[j] = strings.ToLower(slotLabels[sl])
+		}
+		days := make([]string, len(a.Days))
+		for j, d := range a.Days {
+			days[j] = strings.ToUpper(d[:1]) + d[1:]
+		}
+		switch {
+		case a.Side:
+			with := "dinner"
+			if len(labels) > 0 {
+				with = strings.Join(labels, " and ")
 			}
+			where = "Side dish with " + with
+			if a.EveryDay {
+				where = "Side dish with every " + strings.Join(labels, " and every ")
+			} else if len(days) > 0 {
+				where += " on " + strings.Join(days, ", ")
+			}
+		case len(days) > 0 && !a.EveryDay:
+			where = strings.Join(days, ", ")
+			if len(labels) > 0 {
+				where += ", for " + strings.Join(labels, " and ")
+			}
+		case len(a.Slots) > 0:
 			if a.EveryDay {
 				where = "Every " + strings.Join(labels, " and every ")
 			} else {
@@ -86,6 +107,7 @@ var slotLabels = map[string]string{
 	"breakfast": "Breakfast",
 	"lunch":     "Lunch",
 	"dinner":    "Dinner",
+	"dessert":   "Dessert",
 }
 
 func buildPreferencesPageData(prefs *db.Preferences, allergies []string, hints []*db.MealSlotHint, members []*db.HouseholdMember, hasLLM bool) preferencesPageData {
@@ -203,7 +225,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 
 	// ── Meal slot hints (free-text + effort) ────────────────────────────────
 	parsed := false
-	for _, slot := range []string{"breakfast", "lunch", "dinner"} {
+	for _, slot := range db.MealSlots {
 		rawText := strings.TrimSpace(r.FormValue("hint_" + slot))
 		effort := r.FormValue("effort_" + slot)
 		if effort == "" {

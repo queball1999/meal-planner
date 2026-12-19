@@ -157,7 +157,7 @@ func templateFuncs() template.FuncMap {
 			}
 			return m, nil
 		},
-		"slots": func() []string { return []string{"breakfast", "lunch", "dinner"} },
+		"slots": func() []string { return db.MealSlots },
 		// unitOptions is the shared unit picker list (each, g, oz, lb, …) used
 		// by the partials/unit_select.html dropdown everywhere an item's unit is
 		// edited. unitOptionsFor keeps an item's own unusual stock unit in the

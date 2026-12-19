@@ -18,7 +18,7 @@ type MaterializeParams struct {
 	HouseholdID     int64
 	CatalogRecipeID int64
 	Date            string // YYYY-MM-DD
-	Slot            string // "breakfast" | "lunch" | "dinner"
+	Slot            string // one of db.MealSlots
 
 	// Portions is what the day is scaled to - the sum of the eating members'
 	// portion factors (see db.PlanDay.Portions). Zero means "use the recipe's
@@ -37,6 +37,10 @@ type MaterializeParams struct {
 	// when the household is fine with leftovers. A recipe that makes less
 	// than the day needs is scaled up as usual.
 	KeepYield bool
+
+	// SideOf makes the recipe a side dish of that meal, added beside it
+	// instead of filling the slot (AddSide). Date and Slot are the meal's.
+	SideOf int64
 }
 
 // MaterializeResult reports what was written, so a caller can tell the user
@@ -64,7 +68,8 @@ type MaterializeResult struct {
 //
 // Any meal already in that slot is replaced. Filling a slot means filling it;
 // leaving two meals stacked in one slot would render as whichever the calendar
-// query happened to see first.
+// query happened to see first. The side dishes of the meal replaced stay, with
+// the new one.
 //
 // Scaling writes both the current and the base columns (00017): the base is
 // what a later headcount change rescales *from*, and for a meal created at a
@@ -101,11 +106,7 @@ func MaterializeRecipe(ctx context.Context, store db.Store, p MaterializeParams)
 		cooked, factor = baseServings, 1
 	}
 
-	if err := replaceSlot(ctx, store, p.PlanID, p.Date, p.Slot); err != nil {
-		return nil, err
-	}
-
-	meal, err := store.CreateMeal(ctx, db.CreateMealParams{
+	create := db.CreateMealParams{
 		PlanID:         p.PlanID,
 		Day:            p.Date,
 		Slot:           p.Slot,
@@ -116,7 +117,14 @@ func MaterializeRecipe(ctx context.Context, store db.Store, p MaterializeParams)
 		// The link is what lets a later edit to the recipe reach this meal
 		// (SyncRecipeMeals).
 		CatalogRecipeID: &recipe.ID,
-	})
+	}
+	var meal *db.Meal
+	if p.SideOf != 0 {
+		create.SideOfMealID = &p.SideOf
+		meal, err = store.CreateMeal(ctx, create)
+	} else {
+		meal, err = fillSlot(ctx, store, create)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create meal: %w", err)
 	}
@@ -211,20 +219,18 @@ func scaleFor(baseServings int, portions float64) (servings int, factor float64)
 	return servings, portions / float64(baseServings)
 }
 
-// replaceSlot clears whatever meal already occupies the slot.
-func replaceSlot(ctx context.Context, store db.Store, planID int64, date, slot string) error {
-	meals, err := store.ListMealsByPlan(ctx, planID)
+// fillSlot creates a meal in its slot, taking the place of whatever is there.
+func fillSlot(ctx context.Context, store db.Store, p db.CreateMealParams) (*db.Meal, error) {
+	meals, err := store.ListMealsByPlan(ctx, p.PlanID)
 	if err != nil {
-		return fmt.Errorf("list meals: %w", err)
+		return nil, fmt.Errorf("list meals: %w", err)
 	}
 	for _, m := range meals {
-		if m.Day == date && m.Slot == slot {
-			if err := store.DeleteMeal(ctx, m.ID); err != nil {
-				return fmt.Errorf("clear slot: %w", err)
-			}
+		if m.Day == p.Day && m.Slot == p.Slot {
+			return store.ReplaceMeal(ctx, m.ID, p)
 		}
 	}
-	return nil
+	return store.CreateMeal(ctx, p)
 }
 
 // copySteps writes the recipe's instructions onto the meal, replacing any the

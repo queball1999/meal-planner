@@ -7,19 +7,35 @@ import (
 	"fmt"
 )
 
-func (s *store) CreateMeal(ctx context.Context, p CreateMealParams) (*Meal, error) {
-	// A freshly created meal is by definition unscaled, so its base yield is
-	// whatever it was generated with (00017). Everything that later rescales a
-	// day's portions reads these columns, never the live ones.
-	res, err := s.db.ExecContext(ctx, `
+// mealColumns is a meals row (aliased m) in the order scanMeal reads it.
+const mealColumns = `m.id, m.plan_id, m.day, m.slot, m.title, m.effort, m.servings,
+		       m.cooked_portions, m.base_servings, m.base_cooked_portions,
+		       m.is_leftover, m.leftover_source_meal_id,
+		       m.locked, m.ai_run_id, m.status, m.catalog_recipe_id, m.side_of_meal_id`
+
+// mealSlotOrder sorts meals (aliased m) by where in the day they fall.
+const mealSlotOrder = `CASE m.slot WHEN 'breakfast' THEN 0 WHEN 'lunch' THEN 1 WHEN 'dinner' THEN 2 ELSE 3 END`
+
+const insertMealSQL = `
 		INSERT INTO meals
 		  (plan_id, day, slot, title, effort, servings, cooked_portions,
-		   base_servings, base_cooked_portions, ai_run_id, catalog_recipe_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   base_servings, base_cooked_portions, ai_run_id, catalog_recipe_id, side_of_meal_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// insertMealArgs are insertMealSQL's values. A freshly created meal is by
+// definition unscaled, so its base yield is whatever it was generated with
+// (00017). Everything that later rescales a day's portions reads those
+// columns, never the live ones.
+func insertMealArgs(p CreateMealParams) []any {
+	return []any{
 		p.PlanID, p.Day, p.Slot, p.Title, p.Effort,
 		p.Servings, p.CookedPortions,
-		p.Servings, p.CookedPortions, p.AIRunID, p.CatalogRecipeID,
-	)
+		p.Servings, p.CookedPortions, p.AIRunID, p.CatalogRecipeID, p.SideOfMealID,
+	}
+}
+
+func (s *store) CreateMeal(ctx context.Context, p CreateMealParams) (*Meal, error) {
+	res, err := s.db.ExecContext(ctx, insertMealSQL, insertMealArgs(p)...)
 	if err != nil {
 		return nil, err
 	}
@@ -27,14 +43,9 @@ func (s *store) CreateMeal(ctx context.Context, p CreateMealParams) (*Meal, erro
 	return s.getMealByID(ctx, id)
 }
 
-func (s *store) ListMealsByPlan(ctx context.Context, planID int64) ([]*Meal, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, plan_id, day, slot, title, effort, servings, cooked_portions,
-		       base_servings, base_cooked_portions,
-		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status, catalog_recipe_id
-		FROM meals WHERE plan_id = ?
-		ORDER BY day, CASE slot WHEN 'breakfast' THEN 0 WHEN 'lunch' THEN 1 ELSE 2 END`,
-		planID)
+// listMeals runs a query selecting mealColumns.
+func (s *store) listMeals(ctx context.Context, query string, args ...any) ([]*Meal, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +60,15 @@ func (s *store) ListMealsByPlan(ctx context.Context, planID int64) ([]*Meal, err
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ListMealsByPlan returns the plan's meals in date and slot order, at most one
+// per slot. Side dishes are not among them - see ListSidesByPlan.
+func (s *store) ListMealsByPlan(ctx context.Context, planID int64) ([]*Meal, error) {
+	return s.listMeals(ctx, `
+		SELECT `+mealColumns+`
+		FROM meals m WHERE m.plan_id = ? AND m.side_of_meal_id IS NULL
+		ORDER BY m.day, `+mealSlotOrder, planID)
 }
 
 // ListMealsByHouseholdRange returns every meal scheduled between from and to
@@ -60,30 +80,13 @@ func (s *store) ListMealsByPlan(ctx context.Context, planID int64) ([]*Meal, err
 // deleting its meals, so without this filter the calendar widget showed both
 // the old and the new plan's meals stacked on the same days.
 func (s *store) ListMealsByHouseholdRange(ctx context.Context, householdID int64, from, to string) ([]*Meal, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.plan_id, m.day, m.slot, m.title, m.effort, m.servings,
-		       m.cooked_portions, m.base_servings, m.base_cooked_portions,
-		       m.is_leftover, m.leftover_source_meal_id,
-		       m.locked, m.ai_run_id, m.status, m.catalog_recipe_id
+	return s.listMeals(ctx, `
+		SELECT `+mealColumns+`
 		FROM meals m
 		JOIN plans p ON p.id = m.plan_id
 		WHERE p.household_id = ? AND p.canceled = 0 AND m.day >= ? AND m.day <= ?
-		ORDER BY m.day, CASE m.slot WHEN 'breakfast' THEN 0 WHEN 'lunch' THEN 1 ELSE 2 END`,
-		householdID, from, to)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []*Meal
-	for rows.Next() {
-		m, err := scanMeal(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+		  AND m.side_of_meal_id IS NULL
+		ORDER BY m.day, `+mealSlotOrder, householdID, from, to)
 }
 
 // SetMealCatalogRecipe records which saved recipe a meal is made from, or
@@ -101,35 +104,18 @@ func (s *store) SetMealCatalogRecipe(ctx context.Context, mealID int64, recipeID
 //
 // Canceled plans are left out for the same reason as in
 // ListMealsByHouseholdRange, and so are leftover meals: they carry no
-// ingredients of their own. The household join keeps a link from crossing
+// ingredients of their own. Side dishes are included: one is as much a copy
+// of its recipe as a main is. The household join keeps a link from crossing
 // tenants even if a row were ever written wrong.
 func (s *store) ListMealsByCatalogRecipe(ctx context.Context, recipeID int64, fromDate string) ([]*Meal, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.plan_id, m.day, m.slot, m.title, m.effort, m.servings,
-		       m.cooked_portions, m.base_servings, m.base_cooked_portions,
-		       m.is_leftover, m.leftover_source_meal_id,
-		       m.locked, m.ai_run_id, m.status, m.catalog_recipe_id
+	return s.listMeals(ctx, `
+		SELECT `+mealColumns+`
 		FROM meals m
 		JOIN plans p ON p.id = m.plan_id
 		JOIN catalog_recipes cr ON cr.id = m.catalog_recipe_id
 		WHERE m.catalog_recipe_id = ? AND cr.household_id = p.household_id
 		  AND p.canceled = 0 AND p.week_end >= ? AND m.is_leftover = 0
-		ORDER BY m.day, CASE m.slot WHEN 'breakfast' THEN 0 WHEN 'lunch' THEN 1 ELSE 2 END`,
-		recipeID, fromDate)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []*Meal
-	for rows.Next() {
-		m, err := scanMeal(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+		ORDER BY m.day, `+mealSlotOrder, recipeID, fromDate)
 }
 
 func (s *store) UpdateMealLocked(ctx context.Context, mealID int64, locked bool) error {
@@ -171,12 +157,9 @@ func (s *store) DeleteMealIngredients(ctx context.Context, mealID int64) error {
 }
 
 func (s *store) getMealByID(ctx context.Context, mealID int64) (*Meal, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, plan_id, day, slot, title, effort, servings, cooked_portions,
-		       base_servings, base_cooked_portions,
-		       is_leftover, leftover_source_meal_id, locked, ai_run_id, status, catalog_recipe_id
-		FROM meals WHERE id = ?`, mealID)
-	return scanMealRow(row)
+	return scanMeal(s.db.QueryRowContext(ctx, `
+		SELECT `+mealColumns+`
+		FROM meals m WHERE m.id = ?`, mealID))
 }
 
 // SetMealStatus sets one meal's own cooking status - "skip this meal" /
@@ -205,28 +188,7 @@ func scanMeal(sc scanner) (*Meal, error) {
 		&m.Servings, &m.CookedPortions,
 		&m.BaseServings, &m.BaseCookedPortions,
 		&isLeftover, &m.LeftoverSourceMealID,
-		&locked, &m.AIRunID, &m.Status, &m.CatalogRecipeID,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	m.IsLeftover = isLeftover == 1
-	m.Locked = locked == 1
-	return &m, nil
-}
-
-func scanMealRow(row *sql.Row) (*Meal, error) {
-	var m Meal
-	var isLeftover, locked int
-	err := row.Scan(
-		&m.ID, &m.PlanID, &m.Day, &m.Slot, &m.Title, &m.Effort,
-		&m.Servings, &m.CookedPortions,
-		&m.BaseServings, &m.BaseCookedPortions,
-		&isLeftover, &m.LeftoverSourceMealID,
-		&locked, &m.AIRunID, &m.Status, &m.CatalogRecipeID,
+		&locked, &m.AIRunID, &m.Status, &m.CatalogRecipeID, &m.SideOfMealID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -248,7 +210,9 @@ func scanMealRow(row *sql.Row) (*Meal, error) {
 // turning any such meal back into an ordinary one rather than a dangling
 // leftover.
 //
-// Both steps run in one transaction so a failure cannot leave half of it done.
+// The meal's side dishes go with it.
+//
+// It all runs in one transaction so a failure cannot leave half of it done.
 func (s *store) DeleteMeal(ctx context.Context, mealID int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -256,15 +220,34 @@ func (s *store) DeleteMeal(ctx context.Context, mealID int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := deleteMealTx(ctx, tx, mealID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteMealTx(ctx context.Context, tx *sql.Tx, mealID int64) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE meals SET is_leftover = 0, leftover_source_meal_id = NULL
 		WHERE leftover_source_meal_id = ?`, mealID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM meals WHERE id = ?`, mealID); err != nil {
-		return err
+	// The recipe, ingredients and sides cascade, but only on a connection with
+	// foreign keys on, which a pool does not promise. Left behind, a side
+	// would keep its ingredients on the shopping list with no meal to show
+	// for them, so it all goes by name.
+	const self = `(SELECT id FROM meals WHERE id = ?1 OR side_of_meal_id = ?1)`
+	for _, q := range []string{
+		`DELETE FROM meal_ingredients WHERE meal_id IN ` + self,
+		`DELETE FROM meal_recipes WHERE meal_id IN ` + self,
+		`DELETE FROM meals WHERE side_of_meal_id = ?1`,
+		`DELETE FROM meals WHERE id = ?1`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, mealID); err != nil {
+			return err
+		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // SetMealBaseline records a meal's current amounts as its as-created baseline
@@ -337,7 +320,7 @@ func (s *store) MoveMeal(ctx context.Context, mealID int64, day, slot string) (d
 	var otherID int64
 	var otherTitle string
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT id, title FROM meals WHERE plan_id = ? AND day = ? AND slot = ?`,
+		`SELECT id, title FROM meals WHERE plan_id = ? AND day = ? AND slot = ? AND side_of_meal_id IS NULL`,
 		planID, day, slot).Scan(&otherID, &otherTitle); {
 	case err == nil:
 		displaced = otherTitle
@@ -368,6 +351,14 @@ func (s *store) MoveMeal(ctx context.Context, mealID int64, day, slot string) (d
 			`UPDATE meals SET day = ?, slot = ? WHERE id = ?`, fromDay, fromSlot, otherID); err != nil {
 			return "", err
 		}
+	}
+	// Each meal's sides go where it went.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE meals
+		SET day  = (SELECT main.day  FROM meals main WHERE main.id = meals.side_of_meal_id),
+		    slot = (SELECT main.slot FROM meals main WHERE main.id = meals.side_of_meal_id)
+		WHERE side_of_meal_id IN (?, ?)`, mealID, otherID); err != nil {
+		return "", err
 	}
 	return displaced, tx.Commit()
 }

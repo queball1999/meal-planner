@@ -38,7 +38,7 @@ Return ONLY valid JSON matching this schema - no prose, no markdown fences, no e
 
 Rules:
 - day values: sunday, monday, tuesday, wednesday, thursday, friday, saturday
-- slot values: breakfast, lunch, dinner
+- slot values: breakfast, lunch, dinner - and dessert, only where the request asks for one
 - effort values: quick, standard, elaborate
 - Generate exactly 21 meals - one per slot per day, all 7 days covered
 - NEVER plan the same meal twice in the same week. Every meal must be a distinct
@@ -129,14 +129,15 @@ func storeNames(stores []*db.GroceryStore) (names []string, hasWarehouse bool) {
 // mid-week plan that already happened had ("monday dinner: Weeknight Chili"),
 // so the rest of the week does not serve it again; nil for a full week.
 func BuildPrompt(hh *db.Household, profile *PreferenceProfile, stores []*db.GroceryStore, weekStart, weekEnd time.Time, requested, onHand, days []string, mix *RecipeMix, eaten []string) (system, user string) {
-	return BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, nil)
+	return BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, nil, sidePlan{}, nil)
 }
 
 // BuildPromptTargets is BuildPrompt for a plan that fills only some slots of
 // its days (the generate dialog's calendar step). targets nil, or every slot
 // of each day, is BuildPrompt exactly. eaten is then every meal of the week
-// the plan keeps as it is, not just the days before a mid-week start.
-func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*db.GroceryStore, weekStart, weekEnd time.Time, requested, onHand, days []string, mix *RecipeMix, eaten []string, targets Targets) (system, user string) {
+// the plan keeps as it is, not just the days before a mid-week start. sides is
+// the side dishes to write, and savedSides the saved ones to choose from.
+func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*db.GroceryStore, weekStart, weekEnd time.Time, requested, onHand, days []string, mix *RecipeMix, eaten []string, targets Targets, sides sidePlan, savedSides []*db.CatalogRecipe) (system, user string) {
 	var b strings.Builder
 
 	// Servings come from what the household eats, not from how many people it
@@ -168,6 +169,12 @@ func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*
 			"Return exactly %d meals total, one for each of these day/slot pairs and nothing else, not 21:\n", targets.Count())
 		for _, line := range targets.Lines(weekStart) {
 			fmt.Fprintf(&b, "- %s\n", line)
+		}
+		if targets.Count() == 0 {
+			b.WriteString("(none - every meal is already decided, so return \"meals\": [] and only the side dishes asked for below)\n")
+		}
+		if targets.HasDessert() {
+			b.WriteString("A dessert is a sweet course after dinner, scaled to the household like any other dish. It is never the day's main meal.\n")
 		}
 		if len(eaten) > 0 {
 			b.WriteString("\nMeals already on this week's plan, kept as they are - NEVER plan any of these again, under this title or a reworded one:\n")
@@ -240,6 +247,9 @@ func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*
 	writeSlotHint("breakfast", profile.EffortBreakfast, profile.HintsBreakfast)
 	writeSlotHint("lunch", profile.EffortLunch, profile.HintsLunch)
 	writeSlotHint("dinner", profile.EffortDinner, profile.HintsDinner)
+	if targets.HasDessert() {
+		writeSlotHint(db.SlotDessert, profile.EffortDessert, profile.HintsDessert)
+	}
 
 	// Meals the household specifically asked for this week - a recipe they
 	// picked (given here with its full ingredient list and steps so it is
@@ -255,6 +265,8 @@ func BuildPromptTargets(hh *db.Household, profile *PreferenceProfile, stores []*
 	if mix != nil {
 		writeRecipeMix(&b, mix, len(requested))
 	}
+
+	writeSidesPrompt(&b, weekStart, sides, savedSides)
 
 	// Food already in the fridge or pantry, typed on the generate form. Unlike
 	// the pantry tool this is a "use it up" ask, not just stock to lean on -

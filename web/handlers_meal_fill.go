@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -53,6 +54,13 @@ func (s *Server) handleRecipeOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recipes = db.ExcludeLeftoverRecipes(recipes)
+	// ?for=side or ?for=dessert puts the recipes tagged so at the top. The
+	// rest still follow: plenty of good sides were never tagged as one.
+	if want := r.URL.Query().Get("for"); want == "side" || want == db.SlotDessert {
+		sort.SliceStable(recipes, func(i, j int) bool {
+			return plan.RecipeSuits(recipes[i], want) && !plan.RecipeSuits(recipes[j], want)
+		})
+	}
 
 	// Capped: the picker is a short list to scan, not a browsable catalog -
 	// /recipes is that. A household past the cap searches instead.
@@ -253,7 +261,7 @@ func leftoverFillMessage(res *plan.LeftoverResult, slot, date string) string {
 }
 
 func validSlot(slot string) bool {
-	return slot == "breakfast" || slot == "lunch" || slot == "dinner"
+	return db.ValidSlot(slot)
 }
 
 // mealFillMessage says what landed, and names any ingredient whose recipe

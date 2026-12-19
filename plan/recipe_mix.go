@@ -92,10 +92,10 @@ type MixPreview struct {
 }
 
 // PreviewRecipeMix rolls the saved/new split for a plan of slots meals of
-// which requested were asked for by name, without generating anything. The
-// dialog shows the result and posts Saved back (db.PlanRequest.SavedMeals),
+// which requested were asked for by name, without generating anything.
+// desserts is whether any of them are desserts. The dialog shows the result and posts Saved back (db.PlanRequest.SavedMeals),
 // so the roll shown is the roll used.
-func PreviewRecipeMix(ctx context.Context, store db.Store, householdID int64, slots, requested int, picked map[int64]bool, novelty float64) (MixPreview, error) {
+func PreviewRecipeMix(ctx context.Context, store db.Store, householdID int64, slots, requested int, desserts bool, picked map[int64]bool, novelty float64) (MixPreview, error) {
 	p := MixPreview{Free: max(0, slots-requested)}
 	if p.Free == 0 {
 		return p, nil
@@ -108,6 +108,7 @@ func PreviewRecipeMix(ctx context.Context, store db.Store, householdID int64, sl
 	if err != nil {
 		return p, err
 	}
+	recipes = mealRecipes(recipes, desserts)
 	p.Available = len(recipes)
 	wanted := 0
 	for i := 0; i < p.Free; i++ {

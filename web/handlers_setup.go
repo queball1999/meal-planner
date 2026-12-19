@@ -323,7 +323,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) saveSetupMealHabits(r *http.Request, householdID int64) {
 	ctx := r.Context()
 
-	for _, slot := range []string{"breakfast", "lunch", "dinner"} {
+	for _, slot := range db.RegularSlots {
 		rawText := strings.TrimSpace(r.FormValue("hint_" + slot))
 		effort := r.FormValue("effort_" + slot)
 		switch effort {

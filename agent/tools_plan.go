@@ -12,7 +12,7 @@ import (
 	"goeat/plan"
 )
 
-var slotNames = []string{"breakfast", "lunch", "dinner"}
+var slotNames = db.MealSlots
 
 // currentPlan loads the household's active plan, with a message the model can
 // act on when there is none.
@@ -93,6 +93,12 @@ func findMeal(ctx context.Context, s *Session, planID int64, id int64, title str
 	if err != nil {
 		return nil, err
 	}
+	// Side dishes too: they can be read, renamed and removed like any meal.
+	sides, err := s.Store.ListSidesByPlan(ctx, planID)
+	if err != nil {
+		return nil, err
+	}
+	meals = append(meals, sides...)
 	if id > 0 {
 		for _, m := range meals {
 			if m.ID == id {
@@ -271,6 +277,63 @@ type planMealView struct {
 	Servings   int    `json:"servings"`
 	IsLeftover bool   `json:"is_leftover,omitempty"`
 	Locked     bool   `json:"locked,omitempty"`
+	// Sides are the dishes served with it, each with its own id.
+	Sides []planSideView `json:"sides,omitempty"`
+}
+
+type planSideView struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
+
+// writtenRecipe is a dish the model writes out itself, as create_meal and
+// add_side take it.
+type writtenRecipe struct {
+	Title       string `json:"title"`
+	Ingredients []struct {
+		Name string `json:"name"`
+		// A number, or - from a model that quotes everything - text like "2"
+		// or "1/2".
+		Quantity json.RawMessage `json:"quantity"`
+		Unit     string          `json:"unit"`
+	} `json:"ingredients"`
+	Steps       []string `json:"steps"`
+	Servings    int      `json:"servings"`
+	Effort      string   `json:"effort"`
+	PrepMinutes int      `json:"prep_minutes"`
+	CookMinutes int      `json:"cook_minutes"`
+}
+
+// meal is the dish as the plan package takes it. servings is the yield when
+// the model stated none.
+func (w writtenRecipe) meal(servings int) plan.GeneratedMeal {
+	gm := plan.GeneratedMeal{
+		Title: w.Title, Steps: w.Steps, Servings: w.Servings,
+		PrepMinutes: w.PrepMinutes, CookMinutes: w.CookMinutes,
+	}
+	if gm.Servings < 1 {
+		gm.Servings = servings
+	}
+	for _, ing := range w.Ingredients {
+		name := strings.TrimSpace(ing.Name)
+		if name == "" {
+			continue
+		}
+		var qty float64
+		if err := json.Unmarshal(ing.Quantity, &qty); err != nil {
+			var text string
+			_ = json.Unmarshal(ing.Quantity, &text)
+			qty, _ = plan.ParseQuantity(text)
+		}
+		// A countable thing with no unit ("2 tortillas") is the usual
+		// omission, and not worth a round trip to have it restated.
+		unit := strings.TrimSpace(ing.Unit)
+		if unit == "" {
+			unit = "each"
+		}
+		gm.Ingredients = append(gm.Ingredients, plan.GeneratedIngredient{Name: name, Quantity: qty, Unit: unit})
+	}
+	return gm
 }
 
 func weekdayOf(date string) string {
@@ -285,7 +348,7 @@ func weekdayOf(date string) string {
 func RegisterPlanTools(r *Registry) {
 	r.Register(&Tool{
 		Name:        "read_plan",
-		Description: "Read the whole current week's plan: every meal, its day, slot, servings, and whether it is leftovers. Start here when you need to know what is planned.",
+		Description: "Read the whole current week's plan: every meal, its day, slot, servings, side dishes, and whether it is leftovers. Desserts and side dishes are optional: a day without them is complete. Start here when you need to know what is planned.",
 		Run: func(ctx context.Context, s *Session, _ json.RawMessage) (Result, error) {
 			p, err := currentPlan(ctx, s)
 			if err != nil {
@@ -294,6 +357,14 @@ func RegisterPlanTools(r *Registry) {
 			meals, err := s.Store.ListMealsByPlan(ctx, p.ID)
 			if err != nil {
 				return Result{}, err
+			}
+			sides, err := s.Store.ListSidesByPlan(ctx, p.ID)
+			if err != nil {
+				return Result{}, err
+			}
+			sidesOf := map[int64][]planSideView{}
+			for _, sd := range sides {
+				sidesOf[*sd.SideOfMealID] = append(sidesOf[*sd.SideOfMealID], planSideView{ID: sd.ID, Title: sd.Title})
 			}
 			days, _ := s.Store.ListPlanDays(ctx, p.ID)
 			statusByDate := map[string]string{}
@@ -308,7 +379,7 @@ func RegisterPlanTools(r *Registry) {
 				views = append(views, planMealView{
 					ID: m.ID, Day: m.Day, Weekday: weekdayOf(m.Day), Slot: m.Slot,
 					Title: m.Title, Servings: m.Servings,
-					IsLeftover: m.IsLeftover, Locked: m.Locked,
+					IsLeftover: m.IsLeftover, Locked: m.Locked, Sides: sidesOf[m.ID],
 				})
 			}
 			return Result{
@@ -405,7 +476,7 @@ func RegisterPlanTools(r *Registry) {
 			if slot == "" {
 				slot = m.Slot
 			} else if !validSlotName(slot) {
-				return Result{}, fmt.Errorf("%q is not a meal slot - use breakfast, lunch, or dinner", a.Slot)
+				return Result{}, fmt.Errorf("%q is not a meal slot - use breakfast, lunch, dinner, or dessert", a.Slot)
 			}
 
 			res, err := plan.MoveMeal(ctx, s.Store, plan.MoveParams{
@@ -454,6 +525,9 @@ func RegisterPlanTools(r *Registry) {
 			}
 			if m1.ID == m2.ID {
 				return Result{}, fmt.Errorf("those are the same meal")
+			}
+			if m1.SideOfMealID != nil || m2.SideOfMealID != nil {
+				return Result{}, plan.ErrMoveSide
 			}
 			// MoveMeal already swaps whatever occupies the destination, so
 			// moving one onto the other is the whole operation.
@@ -633,7 +707,7 @@ func RegisterPlanTools(r *Registry) {
 
 	r.Register(&Tool{
 		Name:        "delete_meal",
-		Description: "Remove a meal from the plan, leaving its slot empty.",
+		Description: "Remove a meal from the plan, leaving its slot empty and taking its side dishes with it - or remove just one side dish, by its own id or title.",
 		Params: map[string]Param{
 			"meal_id": {Type: "integer", Description: "The meal's id."},
 			"title":   {Type: "string", Description: "The meal's title, if you do not have its id."},
@@ -659,6 +733,9 @@ func RegisterPlanTools(r *Registry) {
 				return Result{}, err
 			}
 			s.planChanged(m.Day)
+			if m.SideOfMealID != nil {
+				return Result{Summary: fmt.Sprintf("Removed the side dish %q from %s %s.", m.Title, weekdayOf(m.Day), m.Slot)}, nil
+			}
 			return Result{Summary: fmt.Sprintf("Removed %q from %s %s.", m.Title, weekdayOf(m.Day), m.Slot)}, nil
 		},
 	})
@@ -739,22 +816,10 @@ func RegisterPlanTools(r *Registry) {
 		Mutates:  true,
 		Run: func(ctx context.Context, s *Session, args json.RawMessage) (Result, error) {
 			var a struct {
-				Day         string `json:"day"`
-				Slot        string `json:"slot"`
-				Title       string `json:"title"`
-				Ingredients []struct {
-					Name string `json:"name"`
-					// A number, or - from a model that quotes everything -
-					// text like "2" or "1/2".
-					Quantity json.RawMessage `json:"quantity"`
-					Unit     string          `json:"unit"`
-				} `json:"ingredients"`
-				Steps       []string `json:"steps"`
-				Servings    int      `json:"servings"`
-				Effort      string   `json:"effort"`
-				PrepMinutes int      `json:"prep_minutes"`
-				CookMinutes int      `json:"cook_minutes"`
-				OnHand      bool     `json:"on_hand"`
+				Day  string `json:"day"`
+				Slot string `json:"slot"`
+				writtenRecipe
+				OnHand bool `json:"on_hand"`
 			}
 			if err := json.Unmarshal(args, &a); err != nil {
 				return Result{}, fmt.Errorf("create_meal arguments are the wrong shape (%v) - ingredients is a list of {name, quantity, unit}, steps a list of strings", err)
@@ -772,32 +837,7 @@ func RegisterPlanTools(r *Registry) {
 				return Result{}, fmt.Errorf("%q is not a meal slot", a.Slot)
 			}
 
-			gm := plan.GeneratedMeal{
-				Title: a.Title, Steps: a.Steps, Servings: a.Servings,
-				PrepMinutes: a.PrepMinutes, CookMinutes: a.CookMinutes,
-			}
-			if gm.Servings < 1 {
-				gm.Servings = s.Household.HouseholdSize
-			}
-			for _, ing := range a.Ingredients {
-				name := strings.TrimSpace(ing.Name)
-				if name == "" {
-					continue
-				}
-				var qty float64
-				if err := json.Unmarshal(ing.Quantity, &qty); err != nil {
-					var text string
-					_ = json.Unmarshal(ing.Quantity, &text)
-					qty, _ = plan.ParseQuantity(text)
-				}
-				// A countable thing with no unit ("2 tortillas") is the usual
-				// omission, and not worth a round trip to have it restated.
-				unit := strings.TrimSpace(ing.Unit)
-				if unit == "" {
-					unit = "each"
-				}
-				gm.Ingredients = append(gm.Ingredients, plan.GeneratedIngredient{Name: name, Quantity: qty, Unit: unit})
-			}
+			gm := a.meal(s.Household.HouseholdSize)
 
 			portions := float64(s.Household.HouseholdSize)
 			if day, _ := s.Store.GetPlanDay(ctx, p.ID, date); day != nil && day.Portions > 0 {
@@ -842,6 +882,59 @@ func RegisterPlanTools(r *Registry) {
 				summary += onHandNote(ctx, s, p.ID, res.MealID)
 			}
 			return Result{Summary: summary}, nil
+		},
+	})
+
+	r.Register(&Tool{
+		Name:        "add_side",
+		Description: "Serve a side dish with a meal that is already on the plan, e.g. stuffing with the holiday turkey. The meal and its other sides stay. Give recipe_id for a saved recipe (search_recipes first), or write the dish yourself with title, ingredients and steps. Only when the user wants sides - they are optional.",
+		Params: map[string]Param{
+			"meal_id":      {Type: "integer", Description: "Id of the meal it is served with, from read_plan."},
+			"meal_title":   {Type: "string", Description: "Title of that meal, if you do not have its id."},
+			"recipe_id":    {Type: "integer", Description: "A saved recipe's id. Leave out to write the dish yourself."},
+			"title":        {Type: "string", Description: `The side dish's plain name, e.g. "Mashed Potatoes".`},
+			"ingredients":  {Type: "array", Description: `Everything it needs, each as {"name": "potatoes", "quantity": 2, "unit": "lb"}.`},
+			"steps":        {Type: "array", Description: "How to make it, as short strings in order."},
+			"servings":     {Type: "integer", Description: "How many the amounts above feed. They are scaled to what the meal feeds."},
+			"prep_minutes": {Type: "integer", Description: "Hands-on time, if you know it."},
+			"cook_minutes": {Type: "integer", Description: "Cooking time, if you know it."},
+		},
+		Mutates: true,
+		Run: func(ctx context.Context, s *Session, args json.RawMessage) (Result, error) {
+			var a struct {
+				MealID    int64  `json:"meal_id"`
+				MealTitle string `json:"meal_title"`
+				RecipeID  int64  `json:"recipe_id"`
+				writtenRecipe
+			}
+			if err := json.Unmarshal(args, &a); err != nil {
+				return Result{}, fmt.Errorf("add_side arguments are the wrong shape (%v) - ingredients is a list of {name, quantity, unit}, steps a list of strings", err)
+			}
+			p, err := currentPlan(ctx, s)
+			if err != nil {
+				return Result{}, err
+			}
+			m, err := findMeal(ctx, s, p.ID, a.MealID, a.MealTitle)
+			if err != nil {
+				return Result{}, err
+			}
+			var res *plan.MaterializeResult
+			if a.RecipeID != 0 {
+				res, err = plan.AddSide(ctx, s.Store, plan.SideParams{
+					MealID: m.ID, HouseholdID: s.HouseholdID, CatalogRecipeID: a.RecipeID,
+				})
+			} else {
+				var w *plan.WriteMealResult
+				if w, err = plan.WriteSide(ctx, s.Store, s.HouseholdID, m.ID, a.meal(s.Household.HouseholdSize)); err == nil {
+					res = w.MaterializeResult
+				}
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			s.planChanged()
+			return Result{Summary: fmt.Sprintf("Added %q as a side with %q on %s %s, %d servings.",
+				res.Title, m.Title, weekdayOf(m.Day), m.Slot, res.Servings)}, nil
 		},
 	})
 

@@ -306,7 +306,8 @@ func mealMoveMessage(res *plan.MoveResult, date, slot, leftovers string) string 
 
 // handleMealDelete takes a meal off the plan, leaving its slot empty. Meals
 // eating its leftovers go with it: left behind they would be leftovers of
-// nothing, and the board says so before this is called.
+// nothing, and the board says so before this is called. A side dish is removed
+// the same way, on its own; a meal takes its sides with it.
 //
 //	POST /meals/{id}/delete
 func (s *Server) handleMealDelete(w http.ResponseWriter, r *http.Request) {
@@ -329,6 +330,7 @@ func (s *Server) handleMealDelete(w http.ResponseWriter, r *http.Request) {
 
 	// Read before deleting: DeleteMeal unhooks every leftover pointing at it.
 	deps, _ := s.store.ListLeftoversSourcedFromMeal(ctx, id)
+	sides, _ := s.store.ListSidesByMeal(ctx, id)
 	if err := s.store.DeleteMeal(ctx, id); err != nil {
 		log.Printf("meal delete %d: %v", id, err)
 		s.setNotify(w, NotifyDanger, "Couldn't remove that meal.")
@@ -346,6 +348,9 @@ func (s *Server) handleMealDelete(w http.ResponseWriter, r *http.Request) {
 
 	s.repriceInBackground(p.ID, hh, true)
 	msg := fmt.Sprintf("%s removed from %s %s.", meal.Title, dayLabel(meal.Day), meal.Slot)
+	if n := len(sides); n > 0 {
+		msg += fmt.Sprintf(" Its %d side %s went too.", n, pluralize(n, "dish", "dishes"))
+	}
 	if removed > 0 {
 		msg += fmt.Sprintf(" %d leftover %s that ate it went too.", removed, pluralize(removed, "meal", "meals"))
 	}

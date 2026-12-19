@@ -64,12 +64,8 @@ func (s *store) ListPlanDays(ctx context.Context, planID int64) ([]*PlanDay, err
 	return out, rows.Err()
 }
 
-// guestSlotOrder is the canonical slot order, used to keep guest_slots stored
-// deterministically rather than in whatever order the form submitted.
-var guestSlotOrder = []string{"breakfast", "lunch", "dinner"}
-
 // guestSlotsJoin normalises a slot set to a comma-separated string in canonical
-// order, dropping anything that is not a real slot and de-duplicating. A set
+// (MealSlots) order, dropping anything that is not a real slot and de-duplicating. A set
 // that ends up covering every slot is stored as "" - the "all slots" default -
 // so "guests eat every meal" has one representation, not two.
 func guestSlotsJoin(slots []string) string {
@@ -78,12 +74,12 @@ func guestSlotsJoin(slots []string) string {
 		seen[strings.ToLower(strings.TrimSpace(s))] = true
 	}
 	var kept []string
-	for _, s := range guestSlotOrder {
+	for _, s := range MealSlots {
 		if seen[s] {
 			kept = append(kept, s)
 		}
 	}
-	if len(kept) == 0 || len(kept) == len(guestSlotOrder) {
+	if len(kept) == 0 || len(kept) == len(MealSlots) {
 		return ""
 	}
 	return strings.Join(kept, ",")

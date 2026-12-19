@@ -11,7 +11,8 @@ import (
 
 // What ReviewPlan can find wrong with a plan.
 const (
-	// IssueEmptySlot is a meal missing from a day that is being cooked.
+	// IssueEmptySlot is a meal missing from a day that is being cooked. A
+	// day with no dessert is not missing one.
 	IssueEmptySlot = "empty_slot"
 	// IssueLeftoverNoSource is a leftovers meal tied to no earlier meal.
 	IssueLeftoverNoSource = "leftover_no_source"
@@ -102,7 +103,7 @@ func ReviewPlan(p *db.Plan, meals []*db.Meal, days []*db.PlanDay, today string) 
 			if date > p.WeekEnd || date < today || dayOff[date] {
 				continue
 			}
-			for _, slot := range []string{"breakfast", "lunch", "dinner"} {
+			for _, slot := range db.RegularSlots {
 				if !filled[date+" "+slot] {
 					issues = append(issues, Issue{Kind: IssueEmptySlot, Day: date, Slot: slot})
 				}

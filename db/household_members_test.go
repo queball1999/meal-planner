@@ -329,7 +329,7 @@ func TestUpsertPlanDayPersistsGuestSlots(t *testing.T) {
 	// All three slots means "every meal" - stored as nil, not a list.
 	if err := store.UpsertPlanDay(ctx, db.UpsertPlanDayParams{
 		PlanID: planID, Date: "2026-01-05", Headcount: 3, Portions: 3, Guests: 1,
-		GuestSlots: []string{"breakfast", "lunch", "dinner"},
+		GuestSlots: db.MealSlots,
 	}); err != nil {
 		t.Fatalf("upsert all: %v", err)
 	}

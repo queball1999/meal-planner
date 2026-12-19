@@ -18,11 +18,16 @@ import (
 // behaviour from before the calendar existed.
 type Targets map[string]map[string]bool
 
-// FullTargets is every slot of each of days (lowercase day names).
+// FullTargets is breakfast, lunch and dinner on each of days (lowercase day
+// names). Desserts are only ever planned when ticked.
 func FullTargets(days []string) Targets {
 	t := make(Targets, len(days))
 	for _, d := range days {
-		t[strings.ToLower(d)] = map[string]bool{"breakfast": true, "lunch": true, "dinner": true}
+		slots := map[string]bool{}
+		for _, s := range db.RegularSlots {
+			slots[s] = true
+		}
+		t[strings.ToLower(d)] = slots
 	}
 	return t
 }
@@ -66,15 +71,26 @@ func (t Targets) Has(day, slot string) bool {
 	return t[strings.ToLower(day)][strings.ToLower(slot)]
 }
 
-// Full reports whether every targeted day has all three slots - a plan the
-// old "these days, every meal" prompt already describes.
+// Full reports whether every targeted day has breakfast, lunch and dinner and
+// nothing else - a plan the old "these days, every meal" prompt already
+// describes.
 func (t Targets) Full() bool {
 	for _, slots := range t {
-		if len(slots) != len(validSlots) {
+		if len(slots) != len(db.RegularSlots) || slots[db.SlotDessert] {
 			return false
 		}
 	}
 	return true
+}
+
+// HasDessert reports whether any dessert is targeted.
+func (t Targets) HasDessert() bool {
+	for _, slots := range t {
+		if slots[db.SlotDessert] {
+			return true
+		}
+	}
+	return false
 }
 
 // Days is the targeted days in the order they fall in the week starting at
@@ -95,7 +111,7 @@ func (t Targets) Lines(weekStart time.Time) []string {
 	var out []string
 	for _, day := range t.Days(weekStart) {
 		var slots []string
-		for _, s := range []string{"breakfast", "lunch", "dinner"} {
+		for _, s := range db.MealSlots {
 			if t[day][s] {
 				slots = append(slots, s)
 			}
@@ -160,49 +176,25 @@ func keptMeals(ctx context.Context, store db.Store, householdID int64, weekStart
 }
 
 // copyMeals writes meals (from the plan being replaced) onto planID as they
-// are - title, servings, steps, ingredients, status, lock, recipe link - so a
-// regenerate of some slots leaves the others exactly as the household had
+// are - title, servings, steps, ingredients, status, lock, recipe link, side
+// dishes - so a regenerate of some slots leaves the others exactly as the household had
 // them. A leftovers meal is re-pointed at the copy of its source when that
 // was copied too, and kept as a leftover with no source otherwise. Failures
 // are logged per meal: one bad row shouldn't lose the rest of the week.
 func copyMeals(ctx context.Context, store db.Store, planID int64, meals []*db.Meal) {
 	newID := make(map[int64]int64, len(meals))
 	for _, m := range meals {
-		cp, err := store.CreateMeal(ctx, db.CreateMealParams{
-			PlanID: planID, Day: m.Day, Slot: m.Slot, Title: m.Title, Effort: m.Effort,
-			Servings: m.Servings, CookedPortions: m.CookedPortions, AIRunID: m.AIRunID,
-			CatalogRecipeID: m.CatalogRecipeID,
-		})
-		if err != nil {
-			log.Printf("plan: keep meal %d (%s %s): %v", m.ID, m.Day, m.Slot, err)
+		id := copyMeal(ctx, store, planID, m, nil)
+		if id == 0 {
 			continue
 		}
-		newID[m.ID] = cp.ID
-
-		if mr, err := store.GetMealRecipe(ctx, m.ID); err == nil && mr != nil {
-			steps := mr.StepsJSON
-			if steps == "" {
-				b, _ := json.Marshal([]string{})
-				steps = string(b)
-			}
-			if err := store.CreateMealRecipe(ctx, db.CreateMealRecipeParams{MealID: cp.ID, StepsJSON: steps, Servings: mr.Servings}); err != nil {
-				log.Printf("plan: keep meal %d steps: %v", m.ID, err)
-			}
+		newID[m.ID] = id
+		sides, err := store.ListSidesByMeal(ctx, m.ID)
+		if err != nil {
+			log.Printf("plan: keep sides of meal %d: %v", m.ID, err)
 		}
-		ings, _ := store.ListIngredientsByMeal(ctx, m.ID)
-		for _, ing := range ings {
-			if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
-				MealID: cp.ID, Name: ing.Name, Quantity: ing.Quantity, Unit: ing.Unit,
-				NormalizedTerm: ing.NormalizedTerm, ItemID: ing.ItemID, EstPriceCents: ing.EstPriceCents,
-			}); err != nil {
-				log.Printf("plan: keep meal %d ingredient %q: %v", m.ID, ing.Name, err)
-			}
-		}
-		if m.Status != "" && m.Status != db.DayCooking {
-			_ = store.SetMealStatus(ctx, cp.ID, m.Status)
-		}
-		if m.Locked {
-			_ = store.UpdateMealLocked(ctx, cp.ID, true)
+		for _, sd := range sides {
+			copyMeal(ctx, store, planID, sd, &id)
 		}
 	}
 	for _, m := range meals {
@@ -219,4 +211,45 @@ func copyMeals(ctx context.Context, store db.Store, planID int64, meals []*db.Me
 			log.Printf("plan: keep leftover meal %d: %v", m.ID, err)
 		}
 	}
+}
+
+// copyMeal is copyMeals for one row, as a side of sideOf when set. It returns
+// the copy's id, 0 when it could not be made.
+func copyMeal(ctx context.Context, store db.Store, planID int64, m *db.Meal, sideOf *int64) int64 {
+	cp, err := store.CreateMeal(ctx, db.CreateMealParams{
+		PlanID: planID, Day: m.Day, Slot: m.Slot, Title: m.Title, Effort: m.Effort,
+		Servings: m.Servings, CookedPortions: m.CookedPortions, AIRunID: m.AIRunID,
+		CatalogRecipeID: m.CatalogRecipeID, SideOfMealID: sideOf,
+	})
+	if err != nil {
+		log.Printf("plan: keep meal %d (%s %s): %v", m.ID, m.Day, m.Slot, err)
+		return 0
+	}
+
+	if mr, err := store.GetMealRecipe(ctx, m.ID); err == nil && mr != nil {
+		steps := mr.StepsJSON
+		if steps == "" {
+			b, _ := json.Marshal([]string{})
+			steps = string(b)
+		}
+		if err := store.CreateMealRecipe(ctx, db.CreateMealRecipeParams{MealID: cp.ID, StepsJSON: steps, Servings: mr.Servings}); err != nil {
+			log.Printf("plan: keep meal %d steps: %v", m.ID, err)
+		}
+	}
+	ings, _ := store.ListIngredientsByMeal(ctx, m.ID)
+	for _, ing := range ings {
+		if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
+			MealID: cp.ID, Name: ing.Name, Quantity: ing.Quantity, Unit: ing.Unit,
+			NormalizedTerm: ing.NormalizedTerm, ItemID: ing.ItemID, EstPriceCents: ing.EstPriceCents,
+		}); err != nil {
+			log.Printf("plan: keep meal %d ingredient %q: %v", m.ID, ing.Name, err)
+		}
+	}
+	if m.Status != "" && m.Status != db.DayCooking {
+		_ = store.SetMealStatus(ctx, cp.ID, m.Status)
+	}
+	if m.Locked {
+		_ = store.UpdateMealLocked(ctx, cp.ID, true)
+	}
+	return cp.ID
 }

@@ -55,6 +55,14 @@ var perLineUnitCap = map[string]float64{
 	"dozen":   4,
 }
 
+// dish is the i-th of the plan's meals and then its sides, in place.
+func (gp GeneratedPlan) dish(i int) *GeneratedMeal {
+	if i < len(gp.Meals) {
+		return &gp.Meals[i]
+	}
+	return &gp.Sides[i-len(gp.Meals)]
+}
+
 // ClampQuantities pulls any ingredient quantity that exceeds a sane per-line
 // cap (scaled by the meal's serving count) back down to that cap, in place. It
 // returns a human-readable note for each line it changed; callers log these so
@@ -65,8 +73,8 @@ var perLineUnitCap = map[string]float64{
 // Validate tolerating "0 pinch salt".
 func ClampQuantities(gp GeneratedPlan) []string {
 	var notes []string
-	for mi := range gp.Meals {
-		m := &gp.Meals[mi]
+	for i := range len(gp.Meals) + len(gp.Sides) {
+		m := gp.dish(i)
 
 		servings := m.Servings
 		if servings <= 0 {
@@ -103,8 +111,8 @@ var trailingParenRE = regexp.MustCompile(`\s*\([^()]*\)\s*$`)
 // saved recipe, which by then has nothing to do with "tomorrow". In place,
 // like ClampQuantities.
 func CleanMealTitles(gp GeneratedPlan) {
-	for mi := range gp.Meals {
-		m := &gp.Meals[mi]
+	for i := range len(gp.Meals) + len(gp.Sides) {
+		m := gp.dish(i)
 		title := m.Title
 		for {
 			stripped := strings.TrimSpace(trailingParenRE.ReplaceAllString(title, ""))

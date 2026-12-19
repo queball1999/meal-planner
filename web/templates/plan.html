@@ -92,7 +92,7 @@
     </div>
 </div>
 {{if not .Data.ReadOnly}}
-<p class="plan-hint no-print">Drag a meal onto another slot to move it, or use a meal's {{icon "dots-horizontal"}} menu. Empty slots take any saved recipe or an earlier meal's leftovers.</p>
+<p class="plan-hint no-print">Drag a meal onto another slot to move it, or use a meal's {{icon "dots-horizontal"}} menu. Empty slots take any saved recipe or an earlier meal's leftovers. Desserts and side dishes are optional.</p>
 {{end}}
 
 <div class="plan-board" aria-label="Weekly meal plan">
@@ -174,11 +174,23 @@
 
         {{range $slot := slots}}
         {{$cell := index $day.Slots $slot}}
+        {{/* Dessert is optional: an empty one is a small "add" button (still a
+             drop target), and nothing at all on a read-only board. */}}
+        {{$optional := and (eq $slot "dessert") $cell.IsEmpty}}
+        {{if not (and $optional $.Data.ReadOnly)}}
         {{/* Every slot is somewhere a meal can be dropped; a meal that isn't
              locked can be picked up. Read-only boards get neither. */}}
-        <article class="meal-card meal-card--{{$slot}}{{if $cell.Locked}} meal-card--locked{{end}}{{if and (not $cell.IsEmpty) $cell.Status (ne $cell.Status "cooking")}} meal-card--off{{end}}" data-meal-id="{{$cell.MealID}}"
+        <article class="meal-card meal-card--{{$slot}}{{if $optional}} meal-card--optional no-print{{end}}{{if $cell.Locked}} meal-card--locked{{end}}{{if and (not $cell.IsEmpty) $cell.Status (ne $cell.Status "cooking")}} meal-card--off{{end}}" data-meal-id="{{$cell.MealID}}"
                  {{if not $.Data.ReadOnly}}data-drop-date="{{$day.Date}}" data-drop-slot="{{$slot}}"
                  {{if and (not $cell.IsEmpty) (not $cell.Locked)}}draggable="true" data-drag-meal="{{$cell.MealID}}" data-title="{{$cell.Title}}"{{end}}{{end}}>
+            {{if $optional}}
+            <button type="button" class="btn btn-ghost btn-sm meal-card__add-optional slot--{{$slot}}"
+                    data-fill-slot data-date="{{$day.Date}}" data-slot="{{$slot}}"
+                    data-label="{{$day.DateLabel}}"
+                    aria-label="Add a dessert to {{$day.DateLabel}}">
+                {{icon (print "slot-" $slot)}} Add a dessert
+            </button>
+            {{else}}
             <span class="meal-card__slot slot--{{$slot}}">{{icon (print "slot-" $slot)}}{{titleCase $slot}}</span>
             {{if $cell.IsEmpty}}
             <span class="meal-card__empty">No meal</span>
@@ -198,6 +210,20 @@
                 <span>&middot; {{$cell.Servings}} srv</span>
                 {{if $cell.IsLeftover}}<span class="badge badge-muted" title="Leftovers">{{icon "recycle"}}</span>{{end}}
             </div>
+            {{if $cell.Sides}}
+            <ul class="meal-card__sides" aria-label="Side dishes with {{$cell.Title}}">
+                {{range $cell.Sides}}
+                <li>
+                    <a href="/meals/{{.MealID}}" draggable="false" data-meal-id="{{.MealID}}">{{.Title}}</a>
+                    {{if not $.Data.ReadOnly}}
+                    <button type="button" class="chip__remove" data-remove-side data-meal-id="{{.MealID}}"
+                            data-title="{{.Title}}" data-main="{{$cell.Title}}"
+                            title="Remove this side" aria-label="Remove the side {{.Title}}">&times;</button>
+                    {{end}}
+                </li>
+                {{end}}
+            </ul>
+            {{end}}
             {{if or $cell.From $cell.Feeds $cell.Spare}}
             <div class="meal-card__leftovers">
                 {{if $cell.From}}<span title="Eats the leftovers of {{$cell.From}}">{{icon "recycle"}} From {{$cell.From}}</span>{{end}}
@@ -238,6 +264,13 @@
                                 data-label="{{$day.DateLabel}}" data-title="{{$cell.Title}}">
                             {{icon "swap-horizontal"}} Swap
                         </button>
+                        {{if $cell.CanAddSide}}
+                        <button type="button" class="popover__item" data-add-side
+                                data-meal-id="{{$cell.MealID}}" data-title="{{$cell.Title}}"
+                                data-label="{{$day.DateLabel}} {{$slot}}">
+                            {{icon "plus"}} Add a side
+                        </button>
+                        {{end}}
                         {{if not $cell.Locked}}
                         <button type="button" class="popover__item" data-move-meal
                                 data-meal-id="{{$cell.MealID}}" data-title="{{$cell.Title}}"
@@ -265,6 +298,7 @@
                         {{if not $cell.Locked}}
                         <button type="button" class="popover__item" data-remove-meal
                                 data-meal-id="{{$cell.MealID}}" data-title="{{$cell.Title}}"
+                                data-sides="{{len $cell.Sides}}"
                                 data-label="{{$day.DateLabel}} {{$slot}}">
                             {{icon "delete"}} Remove from plan
                         </button>
@@ -274,7 +308,9 @@
             </div>
             {{end}}
             {{end}}
+            {{end}}
         </article>
+        {{end}}
         {{end}}
     </section>
     {{end}}
@@ -516,8 +552,8 @@
     // breaks *before* anything is written (GET status-impact); a day with no
     // dependents submits straight through with no dialog at all.
     // ── Recipe picker ────────────────────────────────────────────────────
-    // One dialog for the whole board, retargeted per slot: 7 days x 3 slots is
-    // 21 pickers, and the recipe list is fetched rather than rendered into
+    // One dialog for the whole board, retargeted per slot: a picker per slot
+    // would be over 20 of them, and the recipe list is fetched rather than rendered into
     // each of them because a household can have hundreds of saved recipes.
     var pickForm = document.getElementById('pick-recipe-form');
     var pickList = document.getElementById('pick-recipe-list');
@@ -533,9 +569,11 @@
     // Set while the picker is replacing an existing meal (the leftover meals
     // it feeds, from status-impact); null while it is filling an empty slot.
     var swapPending = null;
+    // "side" or "dessert" while picking one: recipes tagged so list first.
+    var pickFor = '';
 
     function loadRecipes(q) {
-        fetch('/plan/recipe-options' + (q ? '?q=' + encodeURIComponent(q) : ''), {
+        fetch('/plan/recipe-options?q=' + encodeURIComponent(q || '') + '&for=' + pickFor, {
             headers: { 'Accept': 'application/json' },
         })
             .then(function (r) { return r.json(); })
@@ -582,7 +620,8 @@
             });
     }
 
-    function showPicker(action, title, target) {
+    function showPicker(action, title, target, kind) {
+        pickFor = kind === 'side' || kind === 'dessert' ? kind : '';
         pickForm.action = action;
         document.getElementById('pick-recipe-title').textContent = title;
         pickTarget.textContent = target;
@@ -638,8 +677,8 @@
 
     function openPicker(date, slot, label) {
         swapPending = null;
-        showPicker('/plan/days/' + date + '/' + slot + '/fill', 'Pick a meal',
-            'For ' + label + ' ' + slot + ' - amounts are scaled to what that day is feeding.');
+        showPicker('/plan/days/' + date + '/' + slot + '/fill', slot === 'dessert' ? 'Pick a dessert' : 'Pick a meal',
+            'For ' + label + ' ' + slot + ' - amounts are scaled to what that day is feeding.', slot);
         loadLeftoverSources(date, slot);
     }
 
@@ -673,7 +712,7 @@
             swapPending = pending;
             showPicker('/meals/' + mealId + '/swap', 'Swap ' + btn.dataset.title,
                 'Replaces it on ' + btn.dataset.label + ' ' + btn.dataset.swapSlot +
-                ' - amounts are scaled to what that day is feeding.');
+                ' - amounts are scaled to what that day is feeding.', btn.dataset.swapSlot);
             fetch('/meals/' + mealId + '/status-impact', { headers: { 'Accept': 'application/json' } })
                 .then(function (r) { return r.json(); })
                 .then(function (d) {
@@ -682,6 +721,28 @@
                 // No impact info: swap straight through; the server keeps any
                 // dependents fed by default ("carry").
                 .catch(function () {});
+        });
+    });
+
+    // ── Add or remove a side dish ────────────────────────────────────────
+    document.querySelectorAll('[data-add-side]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            closeMealMenu(btn);
+            swapPending = null;
+            showPicker('/meals/' + btn.dataset.mealId + '/sides', 'Add a side',
+                'Served with ' + btn.dataset.title + ' on ' + btn.dataset.label +
+                ' - amounts are scaled to match.', 'side');
+        });
+    });
+    document.querySelectorAll('[data-remove-side]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            window.goeat.confirm('Remove ' + btn.dataset.title + ' from the sides with ' + btn.dataset.main + '?',
+                { title: 'Remove side', confirmLabel: 'Remove', danger: true })
+                .then(function (ok) {
+                    if (!ok) return;
+                    removeForm.action = '/meals/' + btn.dataset.mealId + '/delete';
+                    removeForm.submit();
+                });
         });
     });
 
@@ -972,7 +1033,7 @@
     }
 
     // Drag and drop, delegated from the board: the cards are server-rendered
-    // and there are 21 of them. State is shown with fills (the card being
+    // and there are over 20 of them. State is shown with fills (the card being
     // dragged fades, the slot under it tints), never an outline.
     var board = document.querySelector('.plan-board');
     var dragging = null;
@@ -1048,6 +1109,10 @@
             var mealId = btn.dataset.mealId;
             function ask(orphans) {
                 var msg = 'Remove ' + btn.dataset.title + ' from ' + btn.dataset.label + '? Its slot is left empty.';
+                var sides = parseInt(btn.dataset.sides, 10) || 0;
+                if (sides > 0) {
+                    msg += ' Its ' + (sides === 1 ? 'side dish goes' : sides + ' side dishes go') + ' with it.';
+                }
                 if (orphans > 0) {
                     msg += ' ' + orphans + (orphans === 1 ? ' later meal eats' : ' later meals eat') +
                         ' its leftovers and will be removed too.';

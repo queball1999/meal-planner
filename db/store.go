@@ -104,7 +104,7 @@ type Store interface {
 	// UpsertMealSlotHint inserts or replaces the hint for one slot.
 	UpsertMealSlotHint(ctx context.Context, p UpsertMealSlotHintParams) error
 
-	// GetMealSlotHints returns all three slot rows, creating empty ones when absent.
+	// GetMealSlotHints returns a row per slot (MealSlots), creating empty ones when absent.
 	GetMealSlotHints(ctx context.Context, householdID int64) ([]*MealSlotHint, error)
 
 	// ── Meal feedback (§4.4, §10.1) ───────────────────────────────────────
@@ -251,6 +251,10 @@ type Store interface {
 
 	GetMealByID(ctx context.Context, mealID int64) (*Meal, error)
 	DeleteMeal(ctx context.Context, mealID int64) error
+	// Side dishes (00047_dessert_and_sides.sql) - see db/meal_sides.go.
+	ListSidesByPlan(ctx context.Context, planID int64) ([]*Meal, error)
+	ListSidesByMeal(ctx context.Context, mealID int64) ([]*Meal, error)
+	ReplaceMeal(ctx context.Context, oldID int64, p CreateMealParams) (*Meal, error)
 	SetMealBaseline(ctx context.Context, mealID int64) error
 	ScaleMealFromBaseline(ctx context.Context, mealID int64, factor float64) error
 	MoveMeal(ctx context.Context, mealID int64, day, slot string) (displaced string, err error)

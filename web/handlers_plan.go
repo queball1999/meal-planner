@@ -22,7 +22,7 @@ import (
 	"goeat/video"
 )
 
-// calendarSlot holds one cell in the 7-day × 3-slot calendar grid.
+// calendarSlot holds one cell in the calendar grid, a day by a slot.
 type calendarSlot struct {
 	MealID     int64
 	Title      string
@@ -46,6 +46,16 @@ type calendarSlot struct {
 	// Status is "cooking" | "eating_out" | "skipped" (db.Meal.Status) - the
 	// meal-card icons. Meaningless when IsEmpty.
 	Status string
+	// Sides are the dishes served with the meal.
+	Sides []calendarSide
+	// CanAddSide is false once the meal has plan.MaxSides of them.
+	CanAddSide bool
+}
+
+// calendarSide is one side dish on a meal card.
+type calendarSide struct {
+	MealID int64
+	Title  string
 }
 
 // calendarDay holds one column in the calendar grid.
@@ -56,7 +66,7 @@ type calendarDay struct {
 	Guests     int             // non-household people eating that day, part of Headcount
 	GuestSlots map[string]bool // slots the guests eat; empty means every slot
 
-	Slots map[string]calendarSlot // "breakfast"|"lunch"|"dinner"
+	Slots map[string]calendarSlot // keyed by db.MealSlots
 
 	// Status is "cooking" | "eating_out" | "skipped"; StatusLabel is how it
 	// reads in the day header. A non-cooking day contributes nothing to the
@@ -204,8 +214,6 @@ func planNavSlug(tab string) string {
 	}
 	return "plan"
 }
-
-var slotOrder = []string{"breakfast", "lunch", "dinner"}
 
 // buildPricer returns a plan.Pricer that runs CostPlan using all configured stores.
 func buildPricer(store db.Store, chain *pricing.Chain) plan.Pricer {
@@ -500,7 +508,7 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Priced once per plan and split across meals below - a query per meal
-	// would mean up to 21 identical lookups for one calendar page.
+	// would mean over 20 identical lookups for one calendar page.
 	var shoppingLines []*db.ShoppingListItem
 	if p != nil {
 		shoppingLines, _ = s.store.ListShoppingListItems(ctx, p.ID)
@@ -520,6 +528,14 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 		byID[m.ID] = m
 		if m.IsLeftover && m.LeftoverSourceMealID != nil {
 			deps[*m.LeftoverSourceMealID] = append(deps[*m.LeftoverSourceMealID], m)
+		}
+	}
+	sidesOf := map[int64][]calendarSide{}
+	if sides, err := s.store.ListSidesByPlan(ctx, p.ID); err != nil {
+		log.Printf("plan page: list sides of plan %d: %v", p.ID, err)
+	} else {
+		for _, sd := range sides {
+			sidesOf[*sd.SideOfMealID] = append(sidesOf[*sd.SideOfMealID], calendarSide{MealID: sd.ID, Title: sd.Title})
 		}
 	}
 	slotLabel := func(m *db.Meal) string { return weekdayShort(m.Day) + " " + m.Slot }
@@ -547,6 +563,8 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 			Status:     m.Status,
 			AskSave:    askSave && m.CatalogRecipeID == nil && !m.IsLeftover,
 			Cooked:     m.CookedPortions,
+			Sides:      sidesOf[m.ID],
+			CanAddSide: len(sidesOf[m.ID]) < plan.MaxSides,
 		}
 		cell := mealMap[key]
 		if m.IsLeftover {
@@ -584,8 +602,8 @@ func (s *Server) handlePlanPage(w http.ResponseWriter, r *http.Request) {
 	for i := range days {
 		date := weekStart.AddDate(0, 0, i)
 		dateStr := date.Format("2006-01-02")
-		slots := make(map[string]calendarSlot, 3)
-		for _, slot := range slotOrder {
+		slots := make(map[string]calendarSlot, len(db.MealSlots))
+		for _, slot := range db.MealSlots {
 			key := dateStr + "|" + slot
 			if cs, ok := mealMap[key]; ok {
 				slots[slot] = cs
@@ -1183,6 +1201,9 @@ func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *
 	if res.Empty > 0 {
 		msg += fmt.Sprintf(" %d %s left empty - you ran out of recipes; add one to any empty slot.", res.Empty, pluralize(res.Empty, "slot was", "slots were"))
 	}
+	if res.SidesShort > 0 {
+		msg += fmt.Sprintf(" %d side %s couldn't be filled - tag more saved recipes \"side\", or add one from a meal's menu.", res.SidesShort, pluralize(res.SidesShort, "dish", "dishes"))
+	}
 	if len(res.Unmatched) > 0 {
 		msg += fmt.Sprintf(" No saved recipe matched %s, so %s skipped.", quotedList(res.Unmatched), pluralize(len(res.Unmatched), "it was", "they were"))
 	}
@@ -1190,7 +1211,7 @@ func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *
 		msg += " Typed meals need an AI provider, so they were skipped - paste a recipe link instead to import it."
 	}
 	kind := NotifySuccess
-	if res.Empty > 0 {
+	if res.Empty > 0 || res.SidesShort > 0 {
 		kind = NotifyWarning
 	}
 	s.setNotify(w, kind, msg)
@@ -1199,8 +1220,9 @@ func (s *Server) fillPlanWithoutLLM(w http.ResponseWriter, r *http.Request, hh *
 	http.Redirect(w, r, "/plan?week="+week+"&leftovers=offer", http.StatusSeeOther)
 }
 
-// parsePlanSlots reads the calendar step's ticked meals ("2026-12-14|dinner")
-// for the week starting weekStart. Anything malformed, outside the week, or
+// parsePlanSlots reads the calendar step's ticked meals ("2026-12-14|dinner",
+// or "2026-12-25|dinner|3" with that many side dishes) for the week starting
+// weekStart. Anything malformed, outside the week, or
 // repeated is dropped.
 func parsePlanSlots(raw []string, weekStart time.Time) []db.PlanSlot {
 	start := weekStart.Format("2006-01-02")
@@ -1209,19 +1231,20 @@ func parsePlanSlots(raw []string, weekStart time.Time) []db.PlanSlot {
 	var out []db.PlanSlot
 	for _, v := range raw {
 		date, slot, ok := strings.Cut(strings.TrimSpace(v), "|")
-		if !ok || date < start || date > end || seen[v] {
+		slot, sides, _ := strings.Cut(slot, "|")
+		key := date + "|" + slot
+		if !ok || date < start || date > end || seen[key] {
 			continue
 		}
 		if _, err := time.Parse("2006-01-02", date); err != nil {
 			continue
 		}
-		switch slot {
-		case "breakfast", "lunch", "dinner":
-		default:
+		if !db.ValidSlot(slot) {
 			continue
 		}
-		seen[v] = true
-		out = append(out, db.PlanSlot{Date: date, Slot: slot})
+		n, _ := strconv.Atoi(sides)
+		seen[key] = true
+		out = append(out, db.PlanSlot{Date: date, Slot: slot, Sides: min(max(0, n), plan.MaxSides)})
 	}
 	return out
 }
@@ -1244,7 +1267,7 @@ func parseNovelty(raw string) *float64 {
 // recipes and how many will be new dishes. The dialog posts "saved" back as
 // saved_meals, so the plan uses this roll rather than making another.
 //
-//	GET /plan/generate/mix?week=&scope=&novelty=&asked=&recipe_ids=1,2
+//	GET /plan/generate/mix?week=&scope=&novelty=&asked=&meals=&desserts=1&recipe_ids=1,2
 //
 // asked is how many meals were picked or typed; recipe_ids are the picked
 // ones, which are not offered a second time.
@@ -1279,7 +1302,7 @@ func (s *Server) handlePlanGenerateMix(w http.ResponseWriter, r *http.Request) {
 		days := int(target.WeekStart.AddDate(0, 0, 7).Sub(target.FromDate).Hours() / 24)
 		meals = days * 3
 	}
-	mix, err := plan.PreviewRecipeMix(r.Context(), s.store, hh.ID, meals, max(0, asked), picked, novelty)
+	mix, err := plan.PreviewRecipeMix(r.Context(), s.store, hh.ID, meals, max(0, asked), q.Get("desserts") == "1", picked, novelty)
 	if err != nil {
 		log.Printf("plan mix preview: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "couldn't work out the mix"})
@@ -1539,7 +1562,8 @@ func (s *Server) handlePlanRequests(w http.ResponseWriter, r *http.Request) {
 // plan.GenerateForWeek's requested param. A recipe is rendered with its full
 // ingredient list so the LLM reproduces it rather than reinventing something
 // similar; a bad/foreign recipe id is silently skipped rather than failing
-// the whole generation. An ask plan.PinAsks places by code gets no line.
+// the whole generation. An ask plan.PinAsks places by code gets no line, and
+// nor does a side dish, which is not one of the plan's meals.
 // The recipes and asks that were used come back as well, for the saved copy
 // of the request (db.PlanRequest).
 func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]string, []db.PlanRequestRecipe, []db.MealAsk) {
@@ -1576,6 +1600,32 @@ func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]stri
 		asks = append(asks, db.MealAsk{RecipeID: id})
 	}
 
+	// The weekdays being planned, so an ask for a day that isn't (a remembered
+	// Friday rule, in a week with no Friday ticked) is not sent to the model.
+	planned := map[string]bool{}
+	for _, v := range r.Form["slot"] {
+		date, _, _ := strings.Cut(strings.TrimSpace(v), "|")
+		if d, err := time.Parse("2006-01-02", date); err == nil {
+			planned[strings.ToLower(d.Weekday().String())] = true
+		}
+	}
+	// placement is plan.AskPlacement for the planned days; ok is false when
+	// none of the ask's days are.
+	placement := func(a db.MealAsk) (line string, ok bool) {
+		if len(a.Days) > 0 && len(planned) > 0 {
+			var days []string
+			for _, d := range a.Days {
+				if planned[d] {
+					days = append(days, d)
+				}
+			}
+			if a.Days = days; len(days) == 0 {
+				return "", false
+			}
+		}
+		return plan.AskPlacement(a) + plan.AskNote(a), true
+	}
+
 	var out []string
 	var picked []db.PlanRequestRecipe
 	kept := asks[:0]
@@ -1585,7 +1635,12 @@ func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]stri
 				continue
 			}
 			kept = append(kept, a)
-			out = append(out, a.Title+plan.AskPlacement(a)+plan.AskNote(a))
+			if a.Side {
+				continue // not a meal: the prompt's side-dish section has it
+			}
+			if line, ok := placement(a); ok {
+				out = append(out, a.Title+line)
+			}
 			continue
 		}
 		rec, err := s.store.GetCatalogRecipe(ctx, a.RecipeID)
@@ -1595,7 +1650,11 @@ func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]stri
 		a.Title = rec.Title
 		kept = append(kept, a)
 		picked = append(picked, db.PlanRequestRecipe{ID: rec.ID, Title: rec.Title})
-		if plan.AskPinned(a) {
+		if plan.AskPinned(a) || a.Side {
+			continue
+		}
+		where, ok := placement(a)
+		if !ok {
 			continue
 		}
 		desc := rec.Title
@@ -1606,8 +1665,7 @@ func (s *Server) buildRequestedMeals(r *http.Request, householdID int64) ([]stri
 			}
 			desc += " - ingredients: " + strings.Join(parts, ", ")
 		}
-		out = append(out, desc+" (an existing recipe the household picked - use it as specified rather than inventing a substitute)"+
-			plan.AskPlacement(a)+plan.AskNote(a))
+		out = append(out, desc+" (an existing recipe the household picked - use it as specified rather than inventing a substitute)"+where)
 	}
 
 	out = append(out, typed...)
@@ -1658,12 +1716,14 @@ const maxMealAsks = 40
 
 // parseMealAsks reads the generate dialog's ask rows. Each row posts all of
 // ask_recipe_id, ask_title, ask_slots (comma-separated), ask_every (1/0),
-// ask_note and ask_remember (1/0), so the lists line up by index. Unknown
-// slots are dropped, and every-day without a slot means nothing. remember is
+// ask_days (comma-separated weekdays), ask_side (1/0), ask_note and
+// ask_remember (1/0), so the lists line up by index. Unknown slots and days
+// are dropped, a side dish cannot go with dessert, and every-day without a slot means nothing. remember is
 // index-aligned with the asks returned.
 func parseMealAsks(form url.Values) (asks []db.MealAsk, remember []bool) {
 	ids, titles := form["ask_recipe_id"], form["ask_title"]
 	slots, every, notes, rem := form["ask_slots"], form["ask_every"], form["ask_note"], form["ask_remember"]
+	days, side := form["ask_days"], form["ask_side"]
 	at := func(list []string, i int) string {
 		if i < len(list) {
 			return strings.TrimSpace(list[i])
@@ -1675,13 +1735,21 @@ func parseMealAsks(form url.Values) (asks []db.MealAsk, remember []bool) {
 	for i := 0; i < n && len(out) < maxMealAsks; i++ {
 		a := db.MealAsk{Title: truncateRunes(at(titles, i), 120), Note: truncateRunes(at(notes, i), 300)}
 		a.RecipeID, _ = strconv.ParseInt(at(ids, i), 10, 64)
+		a.Side = at(side, i) == "1"
 		for _, sl := range strings.Split(at(slots, i), ",") {
-			switch sl = strings.TrimSpace(sl); sl {
-			case "breakfast", "lunch", "dinner":
+			if sl = strings.TrimSpace(sl); db.ValidSlot(sl) && !(a.Side && sl == db.SlotDessert) {
 				a.Slots = append(a.Slots, sl)
 			}
 		}
 		a.EveryDay = at(every, i) == "1" && len(a.Slots) > 0
+		if !a.EveryDay {
+			for _, d := range strings.Split(at(days, i), ",") {
+				d = strings.ToLower(strings.TrimSpace(d))
+				if _, ok := plan.DayInWeek(time.Time{}, d); ok {
+					a.Days = append(a.Days, d)
+				}
+			}
+		}
 		if a.RecipeID == 0 && a.Title == "" {
 			continue
 		}
@@ -1881,7 +1949,7 @@ func (s *Server) dayPortions(ctx context.Context, householdID int64, r *http.Req
 	if guests > 0 {
 		for _, sl := range r.Form["guest_slot"] {
 			sl = strings.ToLower(strings.TrimSpace(sl))
-			if sl == "breakfast" || sl == "lunch" || sl == "dinner" {
+			if db.ValidSlot(sl) {
 				guestSlots = append(guestSlots, sl)
 			}
 		}
@@ -2020,7 +2088,7 @@ func (s *Server) scaleDayForInput(ctx context.Context, planID int64, date string
 
 	slots := in.GuestSlots
 	if len(slots) == 0 {
-		slots = []string{"breakfast", "lunch", "dinner"}
+		slots = db.MealSlots
 	}
 	base := in.MemberPortions
 	if base < 1 {

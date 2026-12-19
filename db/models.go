@@ -176,6 +176,13 @@ type MealAsk struct {
 	Note     string   `json:"note,omitempty"`
 	Slots    []string `json:"slots,omitempty"`
 	EveryDay bool     `json:"every_day,omitempty"`
+	// Days are the weekdays ("friday") it is wanted on, each of them in each
+	// of Slots. Empty leaves the day to the planner, unless EveryDay. Weekdays
+	// rather than dates so a remembered ask means the same next week.
+	Days []string `json:"days,omitempty"`
+	// Side makes it a side dish of the meal in Slots (dinner when none is
+	// named) instead of a meal of its own.
+	Side bool `json:"side,omitempty"`
 }
 
 // What happens to a dish plan generation invents (preferences.save_ai_recipes).
@@ -198,7 +205,7 @@ func NormalizeSaveAIRecipes(v string) string {
 type MealSlotHint struct {
 	ID          int64
 	HouseholdID int64
-	Slot        string // "breakfast" | "lunch" | "dinner"
+	Slot        string // one of MealSlots
 	RawText     string
 	ParsedJSON  string // JSON string as stored; "null" when not yet parsed
 	Effort      string // "quick" | "standard" | "elaborate"
@@ -419,10 +426,13 @@ type PlanRequest struct {
 	Asks []MealAsk `json:"asks,omitempty"`
 }
 
-// PlanSlot is one meal slot of a plan: a date and breakfast|lunch|dinner.
+// PlanSlot is one meal slot of a plan: a date and one of MealSlots.
 type PlanSlot struct {
 	Date string `json:"date"` // YYYY-MM-DD
 	Slot string `json:"slot"`
+	// Sides is how many side dishes to plan with that meal; 0, the default,
+	// is none.
+	Sides int `json:"sides,omitempty"`
 }
 
 // PlanRequestRecipe is a saved recipe picked on the generate dialog. The title
@@ -460,7 +470,7 @@ type Meal struct {
 	ID             int64
 	PlanID         int64
 	Day            string // YYYY-MM-DD
-	Slot           string // "breakfast" | "lunch" | "dinner"
+	Slot           string // one of MealSlots
 	Title          string
 	Effort         string // "quick" | "standard" | "elaborate"
 	Servings       int
@@ -482,6 +492,9 @@ type Meal struct {
 	// CatalogRecipeID is the saved recipe the meal was made from or filed
 	// as (00043); nil for a meal that isn't in the household's Recipes.
 	CatalogRecipeID *int64
+	// SideOfMealID is the meal this dish is served with, nil for a meal in its
+	// own right (00047). A side has its main's Day and Slot.
+	SideOfMealID *int64
 }
 
 // MealRecipe holds steps for one meal (§5.2, §10.1).
@@ -527,6 +540,9 @@ type CreateMealParams struct {
 	// CatalogRecipeID is the saved recipe the meal is made from, nil when
 	// there is none (00043_meal_catalog_recipe.sql).
 	CatalogRecipeID *int64
+	// SideOfMealID makes the meal a side dish of another (00047); nil for a
+	// meal in its own right.
+	SideOfMealID *int64
 }
 
 // ScaleDayResult reports what ScaleMealsForDay changed, so a caller can decide
@@ -1044,7 +1060,7 @@ type PlanDay struct {
 	// maths (see UpsertPlanDay), and the plan page renders it as the
 	// "Guests x N" control.
 	Guests int
-	// GuestSlots is the set of slots ("breakfast"|"lunch"|"dinner") the guests
+	// GuestSlots is the set of slots (MealSlots) the guests
 	// are counted for. Empty means every slot - the default, and what a day
 	// with guests but no explicit slot choice means.
 	GuestSlots []string
@@ -1136,7 +1152,7 @@ type UpsertPlanDayParams struct {
 	// Guests is how many non-household people are eating that day. Each adds
 	// one standard portion to the day's total.
 	Guests int
-	// GuestSlots is which slots the guests eat ("breakfast"|"lunch"|"dinner").
+	// GuestSlots is which slots the guests eat (MealSlots).
 	// Empty means every slot.
 	GuestSlots []string
 }

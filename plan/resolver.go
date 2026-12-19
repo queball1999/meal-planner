@@ -26,7 +26,7 @@ func Resolve(ctx context.Context, store db.Store, householdID int64) (*Preferenc
 	}
 
 	// Map hints by slot for easy lookup.
-	hintMap := make(map[string]*db.MealSlotHint, 3)
+	hintMap := make(map[string]*db.MealSlotHint, len(hints))
 	for _, h := range hints {
 		hintMap[h.Slot] = h
 	}
@@ -77,6 +77,8 @@ func Resolve(ctx context.Context, store db.Store, householdID int64) (*Preferenc
 		EffortBreakfast:   slotEffort("breakfast"),
 		EffortLunch:       slotEffort("lunch"),
 		EffortDinner:      slotEffort("dinner"),
+		HintsDessert:      slotText(db.SlotDessert),
+		EffortDessert:     slotEffort(db.SlotDessert),
 		FeedbackLiked:     liked,
 		FeedbackDisliked:  disliked,
 		Members:           members,

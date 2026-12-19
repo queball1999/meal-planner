@@ -8,6 +8,9 @@
             {{if .Data.Meal.IsLeftover}}
             <span class="badge badge-muted">{{icon "recycle"}} Leftovers</span>
             {{end}}
+            {{if .Data.Meal.SideOfMealID}}
+            <span class="badge badge-muted">Side dish</span>
+            {{end}}
             {{if .Data.Meal.Locked}}
             <span class="badge badge-accent">{{icon "lock"}} Locked</span>
             {{end}}
@@ -75,6 +78,23 @@
     This slot is covered by leftovers from an earlier meal - no new shopping needed.
     {{end}}
 </div>
+{{end}}
+
+{{if .Data.SideOf}}
+<p class="form-section__desc" style="margin-bottom:1rem">Served with <a href="/meals/{{.Data.SideOf.ID}}">{{.Data.SideOf.Title}}</a>.</p>
+{{end}}
+{{if .Data.Sides}}
+<section class="card form-section" aria-labelledby="sides-heading" style="margin-bottom:1.5rem">
+    <h2 class="form-section__title" id="sides-heading">{{icon "fork"}} Side dishes</h2>
+    <ul class="ingredient-list">
+        {{range .Data.Sides}}
+        <li class="ingredient-item">
+            <a class="ingredient-name" href="/meals/{{.ID}}">{{.Title}}</a>
+            <span class="ingredient-qty">{{.Servings}} servings</span>
+        </li>
+        {{end}}
+    </ul>
+</section>
 {{end}}
 
 <div class="split" style="margin-bottom:1.5rem">

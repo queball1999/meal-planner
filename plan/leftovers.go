@@ -14,12 +14,18 @@ var slotOrder = map[string]int{
 	"breakfast": 0,
 	"lunch":     1,
 	"dinner":    2,
+	"dessert":   3,
 }
 
 // leftoverMaxDayGap is how many days a batch-cooked surplus stays edible: a
 // meal is only linked to an earlier one when they are on the same day or
 // consecutive days. Spec §4.3 is "the next day's lunch or dinner".
 const leftoverMaxDayGap = 1
+
+// sameCourse reports whether leftovers of a meal in one slot can be planned
+// into another without being asked: spare cheesecake is tomorrow's dessert, not
+// tomorrow's lunch, and spare chili is not a dessert.
+func sameCourse(a, b string) bool { return (a == db.SlotDessert) == (b == db.SlotDessert) }
 
 // PlanLeftovers ties each meal the model titled as leftovers back to the
 // nearest earlier meal that actually cooked a surplus (§5.6), so the "this
@@ -44,7 +50,7 @@ func PlanLeftovers(ctx context.Context, store db.Store, planID int64, tolerance 
 		return fmt.Errorf("leftovers: list meals: %w", err)
 	}
 
-	// Walk meals in chronological order (date, then B/L/D).
+	// Walk meals in chronological order (date, then slot).
 	sort.Slice(meals, func(i, j int) bool {
 		if meals[i].Day != meals[j].Day {
 			return meals[i].Day < meals[j].Day
@@ -62,6 +68,7 @@ func PlanLeftovers(ctx context.Context, store db.Store, planID int64, tolerance 
 
 	type surplusEntry struct {
 		sourceMealID int64
+		slot         string
 		day          time.Time
 		portions     int
 	}
@@ -97,13 +104,17 @@ func PlanLeftovers(ctx context.Context, store db.Store, planID int64, tolerance 
 			// no matching surplus can be found - the title is authoritative;
 			// the source link is best-effort on top of it.
 			var srcID *int64
-			if len(pool) > 0 {
-				id := pool[0].sourceMealID
-				srcID = &id
-				pool[0].portions -= m.Servings
-				if pool[0].portions <= 0 {
-					pool = pool[1:]
+			for i := range pool {
+				if !sameCourse(pool[i].slot, m.Slot) {
+					continue
 				}
+				id := pool[i].sourceMealID
+				srcID = &id
+				pool[i].portions -= m.Servings
+				if pool[i].portions <= 0 {
+					pool = append(pool[:i], pool[i+1:]...)
+				}
+				break
 			}
 			if !m.IsLeftover || m.LeftoverSourceMealID == nil || srcID == nil || *m.LeftoverSourceMealID != *srcID {
 				if err := store.UpdateMealLeftover(ctx, m.ID, true, srcID); err != nil {
@@ -126,6 +137,7 @@ func PlanLeftovers(ctx context.Context, store db.Store, planID int64, tolerance 
 		if m.CookedPortions > m.Servings {
 			pool = append(pool, surplusEntry{
 				sourceMealID: m.ID,
+				slot:         m.Slot,
 				day:          day,
 				portions:     m.CookedPortions - m.Servings,
 			})

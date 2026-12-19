@@ -179,6 +179,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("GET /meals/{id}/status-impact", view(http.HandlerFunc(s.handleMealStatusImpact)))
 	mux.Handle("POST /meals/{id}/status", edit(http.HandlerFunc(s.handleMealStatus)))
 	mux.Handle("POST /meals/{id}/swap", edit(http.HandlerFunc(s.handleMealSwap)))
+	mux.Handle("POST /meals/{id}/sides", edit(http.HandlerFunc(s.handleMealSideAdd)))
 	mux.Handle("GET /meals/{id}/move-impact", view(http.HandlerFunc(s.handleMealMoveImpact)))
 	mux.Handle("POST /meals/{id}/move", edit(http.HandlerFunc(s.handleMealMove)))
 	mux.Handle("POST /meals/{id}/delete", edit(http.HandlerFunc(s.handleMealDelete)))

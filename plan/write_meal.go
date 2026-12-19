@@ -15,7 +15,7 @@ type WriteMealParams struct {
 	PlanID      int64
 	HouseholdID int64
 	Date        string // YYYY-MM-DD
-	Slot        string // "breakfast" | "lunch" | "dinner"
+	Slot        string // one of db.MealSlots
 	Portions    float64
 
 	// Meal is the recipe as written. Its Servings is the yield the ingredient
@@ -48,34 +48,12 @@ type WriteMealResult struct {
 // the meal is there to pick again next week - the same reason plan generation
 // saves every meal it writes.
 func WriteMeal(ctx context.Context, store db.Store, p WriteMealParams) (*WriteMealResult, error) {
-	one := []GeneratedMeal{p.Meal}
-	CleanMealTitles(GeneratedPlan{Meals: one})
-	gm := one[0]
-	gm.Title = strings.TrimSpace(gm.Title)
-
-	if gm.Title == "" {
-		return nil, errors.New("the meal needs a title")
-	}
-	if db.IsLeftoverTitle(gm.Title) {
-		return nil, errors.New("leftovers are not a recipe - write the meal itself")
-	}
-	if len(gm.Ingredients) == 0 {
-		return nil, errors.New("the meal needs at least one ingredient")
-	}
-	if gm.Servings < 1 {
-		// No stated yield: take the quantities as written for this day.
-		gm.Servings = int(p.Portions + 0.5)
-		if gm.Servings < 1 {
-			gm.Servings = 1
-		}
-	}
-
-	profile, err := Resolve(ctx, store, p.HouseholdID)
+	gm, err := checkWrittenMeal(ctx, store, p.HouseholdID, p.Meal, p.Portions)
 	if err != nil {
-		return nil, fmt.Errorf("resolve preferences: %w", err)
-	}
-	if err := validateSingleMeal(gm, profile); err != nil {
 		return nil, err
+	}
+	if p.Slot == db.SlotDessert {
+		gm = withTag(gm, dessertTag)
 	}
 
 	meals, err := store.ListMealsByPlan(ctx, p.PlanID)
@@ -127,4 +105,40 @@ func WriteMeal(ctx context.Context, store db.Store, p WriteMealParams) (*WriteMe
 	out.MaterializeResult = swapped.MaterializeResult
 	out.Replaced = old.Title
 	return out, nil
+}
+
+// checkWrittenMeal tidies a recipe somebody (or the assistant) wrote, and
+// refuses one that is incomplete or breaks the household's allergies or diet.
+// portions is the yield assumed when it states none.
+func checkWrittenMeal(ctx context.Context, store db.Store, householdID int64, gm GeneratedMeal, portions float64) (GeneratedMeal, error) {
+	one := []GeneratedMeal{gm}
+	CleanMealTitles(GeneratedPlan{Meals: one})
+	gm = one[0]
+	gm.Title = strings.TrimSpace(gm.Title)
+
+	if gm.Title == "" {
+		return gm, errors.New("the meal needs a title")
+	}
+	if db.IsLeftoverTitle(gm.Title) {
+		return gm, errors.New("leftovers are not a recipe - write the meal itself")
+	}
+	if len(gm.Ingredients) == 0 {
+		return gm, errors.New("the meal needs at least one ingredient")
+	}
+	if gm.Servings < 1 {
+		// No stated yield: take the quantities as written for this day.
+		gm.Servings = int(portions + 0.5)
+		if gm.Servings < 1 {
+			gm.Servings = 1
+		}
+	}
+
+	profile, err := Resolve(ctx, store, householdID)
+	if err != nil {
+		return gm, fmt.Errorf("resolve preferences: %w", err)
+	}
+	if err := validateSingleMeal(gm, profile); err != nil {
+		return gm, err
+	}
+	return gm, nil
 }

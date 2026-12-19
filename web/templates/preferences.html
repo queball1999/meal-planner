@@ -94,14 +94,14 @@
 
         {{range .Data.Hints}}
         <div class="form-section__row hint-slot">
-            <h3 class="hint-slot__label">{{.SlotLabel}}</h3>
+            <h3 class="hint-slot__label">{{.SlotLabel}}{{if eq .Slot "dessert"}} <span class="text-muted">(optional - only used when you plan one)</span>{{end}}</h3>
             <div class="field">
                 <label class="field-label" for="hint_{{.Slot}}">What do you usually eat?</label>
                 <textarea class="field-input field-input--textarea"
                           id="hint_{{.Slot}}"
                           name="hint_{{.Slot}}"
                           rows="3"
-                          placeholder="e.g. cereal, yogurt, eggs on weekends…">{{.RawText}}</textarea>
+                          placeholder="{{if eq .Slot "dessert"}}e.g. fruit crumble, cookies, nothing with nuts…{{else}}e.g. cereal, yogurt, eggs on weekends…{{end}}">{{.RawText}}</textarea>
             </div>
             <div class="field">
                 <label class="field-label" for="effort_{{.Slot}}">Cooking effort</label>
@@ -238,6 +238,7 @@
                     <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="breakfast"> Breakfast</label>
                     <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="lunch"> Lunch</label>
                     <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="dinner"> Dinner</label>
+                    <label class="checkbox-label"><input type="checkbox" name="standing_slot" value="dessert"> Dessert</label>
                 </span>
             </div>
             <div class="field">

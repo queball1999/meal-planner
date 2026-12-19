@@ -9,7 +9,7 @@ func (s *store) GetSpendStats(ctx context.Context, householdID int64, from, to s
 			COALESCE(SUM(p.budget_cents), 0),
 			COALESCE((
 				SELECT COUNT(*) FROM meals m
-				WHERE m.plan_id IN (
+				WHERE m.side_of_meal_id IS NULL AND m.plan_id IN (
 					SELECT id FROM plans
 					WHERE household_id = ?1
 					  AND week_start >= ?2

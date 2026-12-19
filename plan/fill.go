@@ -24,6 +24,9 @@ type FillResult struct {
 	// Unmatched are named meals ("Eggs") no saved recipe's title matched, so
 	// nothing could be planned for them without a model.
 	Unmatched []string
+	// SidesShort is how many side dishes were wanted but could not be found
+	// among the saved recipes tagged as sides.
+	SidesShort int
 }
 
 // ErrNoRecipes is returned when the household has no saved recipe the plan
@@ -36,7 +39,8 @@ var ErrNoRecipes = errors.New("no saved recipes to plan with")
 // first, then the rest come from every saved recipe that fits the household
 // (usableRecipes: allergies, diet, nothing disliked), each used at most once
 // a week. A recipe tagged for a slot ("breakfast", "lunch", "dinner") is
-// preferred for that slot. Typed asks need a model and are ignored here.
+// preferred for that slot; a dessert only takes recipes tagged as one, and
+// side dishes come from those tagged "side". Typed asks need a model and are ignored here.
 //
 // Like a generated plan, this replaces the week's plan (the old one is
 // canceled and kept in history) and carries over every meal in a slot that
@@ -88,6 +92,8 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 			asks = append(asks, a)
 		}
 	}
+	sides := planSides(weekStart, targets, reqSlots(req), asks)
+	unmatched = append(unmatched, sides.unplaced...)
 	var pins []Pin
 	pins, targets = PinAsks(weekStart, targets, asks)
 
@@ -95,15 +101,21 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	picked := map[int64]bool{}
 	var first []*db.CatalogRecipe
 	firstSlots := map[int64][]string{}
+	firstDays := map[int64]db.MealAsk{}
 	if req != nil {
 		for _, p := range pins {
 			picked[p.RecipeID] = true
 		}
 		var ids []int64
 		for _, a := range asks {
+			if a.Side {
+				picked[a.RecipeID] = true
+				continue
+			}
 			if a.RecipeID != 0 && !AskPinned(a) {
 				ids = append(ids, a.RecipeID)
 				firstSlots[a.RecipeID] = a.Slots
+				firstDays[a.RecipeID] = a
 			}
 		}
 		for _, rc := range req.Recipes {
@@ -122,6 +134,8 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	if err != nil {
 		return nil, fmt.Errorf("list saved recipes: %w", err)
 	}
+	sidePool := sideRecipes(pool, rnd)
+	pool = mealRecipes(pool, targets.HasDessert())
 	rnd.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
 	fresh := pool[:0]
 	for _, rc := range pool {
@@ -139,7 +153,7 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	for i := 0; i < 7; i++ {
 		d := weekStart.AddDate(0, 0, i)
 		day := strings.ToLower(d.Weekday().String())
-		for _, sl := range []string{"breakfast", "lunch", "dinner"} {
+		for _, sl := range db.MealSlots {
 			if targets.Has(day, sl) {
 				open = append(open, slotRef{d.Format("2006-01-02"), sl})
 			}
@@ -149,7 +163,7 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	// place puts rc in its best free slot scoring at least min: 3 a slot it
 	// is tagged for, 2 a lunch/dinner for an untagged recipe, 1 a breakfast
 	// for one (dinner recipes rarely make a breakfast), 0 a slot it is
-	// tagged against. Earliest slot wins a tie.
+	// tagged against, or a dessert it isn't tagged as. Earliest slot wins a tie.
 	place := func(rc *db.CatalogRecipe, min int) bool {
 		tags := recipeSlotTags(rc)
 		if want := firstSlots[rc.ID]; len(want) > 0 {
@@ -164,11 +178,14 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 			if assign[s] != nil {
 				continue
 			}
+			if a := firstDays[rc.ID]; len(a.Days) > 0 && !askOnDay(a, weekdayName(s.date)) {
+				continue
+			}
 			score := 0
 			switch {
 			case tags[s.slot]:
 				score = 3
-			case len(tags) > 0:
+			case len(tags) > 0 || s.slot == db.SlotDessert:
 				score = 0
 			case s.slot == "breakfast":
 				score = 1
@@ -235,6 +252,7 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	type surplus struct {
 		mealID int64
 		day    time.Time
+		slot   string
 		spare  int
 		fedOn  string // the last date it fed a leftover meal: one a day
 	}
@@ -257,7 +275,7 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 			need := max(1, int(math.Round(dayPortions)))
 			used := false
 			for i := range batches {
-				if batches[i].spare < need || batches[i].fedOn == s.date ||
+				if batches[i].spare < need || batches[i].fedOn == s.date || !sameCourse(batches[i].slot, s.slot) ||
 					date.Sub(batches[i].day) > leftoverMaxDayGap*24*time.Hour {
 					continue
 				}
@@ -282,8 +300,16 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 			}
 		}
 
-		if rc == nil && len(spareRecipes) > 0 {
-			rc, spareRecipes = spareRecipes[0], spareRecipes[1:]
+		for i := range spareRecipes {
+			if rc != nil {
+				break
+			}
+			// A dessert slot only takes a dessert, and the other way round.
+			if recipeSlotTags(spareRecipes[i])[dessertTag] == (s.slot == db.SlotDessert) {
+				rc = spareRecipes[i]
+				spareRecipes = append(spareRecipes[:i], spareRecipes[i+1:]...)
+				break
+			}
 		}
 		if rc == nil {
 			res.Empty++
@@ -301,9 +327,10 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 		}
 		res.Filled++
 		if mr.Cooked > mr.Servings {
-			batches = append(batches, surplus{mealID: mr.MealID, day: date, spare: mr.Cooked - mr.Servings})
+			batches = append(batches, surplus{mealID: mr.MealID, day: date, slot: s.slot, spare: mr.Cooked - mr.Servings})
 		}
 	}
+	res.SidesShort = placeSavedSides(ctx, store, householdID, p.ID, weekStart, sides, sidePool)
 	copyMeals(ctx, store, p.ID, kept)
 	if _, err := ReconcileLeftovers(ctx, store, p.ID); err != nil {
 		log.Printf("plan: fill: %v", err)
@@ -315,11 +342,22 @@ func FillFromRecipes(ctx context.Context, store db.Store, householdID int64, wee
 	return res, nil
 }
 
-// slotTags maps a recipe tag onto the slot it suggests.
+// reqSlots is a request's ticked slots; nil without a request.
+func reqSlots(req *db.PlanRequest) []db.PlanSlot {
+	if req == nil {
+		return nil
+	}
+	return req.Slots
+}
+
+// slotTags maps a recipe tag onto the slot it suggests, or onto sideTag for a
+// side dish, which fits none.
 var slotTags = map[string]string{
 	"breakfast": "breakfast", "brunch": "breakfast",
 	"lunch":  "lunch",
 	"dinner": "dinner", "supper": "dinner", "main": "dinner", "main course": "dinner", "entree": "dinner",
+	"dessert": dessertTag, "desserts": dessertTag,
+	sideTag: sideTag, "sides": sideTag, "side dish": sideTag, "side dishes": sideTag, "side-dish": sideTag,
 }
 
 func recipeSlotTags(rc *db.CatalogRecipe) map[string]bool {

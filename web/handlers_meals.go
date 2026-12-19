@@ -20,6 +20,8 @@ type mealPageData struct {
 	Steps       []string
 	Ingredients []*db.MealIngredient
 	SourceMeal  *db.Meal // non-nil when IsLeftover
+	SideOf      *db.Meal // the meal this is a side dish of, nil for a meal
+	Sides       []*db.Meal
 	PlanID      int64
 	WeekStart   string
 	Feedback    int    // -1, 0, or 1 for current user's rating
@@ -61,6 +63,12 @@ func (s *Server) handleMealDetail(w http.ResponseWriter, r *http.Request) {
 		sourceMeal, _ = s.store.GetMealByID(ctx, *meal.LeftoverSourceMealID)
 	}
 
+	var sideOf *db.Meal
+	if meal.SideOfMealID != nil {
+		sideOf, _ = s.store.GetMealByID(ctx, *meal.SideOfMealID)
+	}
+	sides, _ := s.store.ListSidesByMeal(ctx, meal.ID)
+
 	plan, _ := s.store.GetPlanByID(ctx, meal.PlanID)
 	weekStart := ""
 	if plan != nil {
@@ -98,6 +106,8 @@ func (s *Server) handleMealDetail(w http.ResponseWriter, r *http.Request) {
 		Steps:       steps,
 		Ingredients: ingredients,
 		SourceMeal:  sourceMeal,
+		SideOf:      sideOf,
+		Sides:       sides,
 		PlanID:      meal.PlanID,
 		WeekStart:   weekStart,
 		ImageURL:    imageURL,

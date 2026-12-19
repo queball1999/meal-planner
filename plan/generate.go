@@ -160,6 +160,13 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 	// Saved recipes asked for at every one of their slots are placed by code
 	// (PinAsks); the model only sees them as already decided.
 	var pins []Pin
+	var sides sidePlan
+	if req != nil {
+		sides = planSides(weekStart, want, req.Slots, req.Asks)
+		if len(sides.unplaced) > 0 {
+			log.Printf("plan: household %d: no planned meal for side dishes %q", householdID, sides.unplaced)
+		}
+	}
 	if req != nil && len(req.Asks) > 0 {
 		pins, want = PinAsks(weekStart, want, req.Asks)
 		if len(pins) > 0 {
@@ -167,7 +174,7 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 			eaten = append(eaten, pinLines(pins)...)
 		}
 	}
-	if len(pins) > 0 && want.Count() == 0 {
+	if len(pins) > 0 && want.Count() == 0 && sides.modelCount() == 0 {
 		// Every ticked slot is spoken for: nothing to ask a model.
 		j.EmitStatus("Saving your meals and recipes…")
 		res, err := FillFromRecipes(ctx, store, householdID, weekStart, fromDate, req, nil)
@@ -182,12 +189,23 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		return res.PlanID, nil
 	}
 
+	// Saved side dishes, for the model to choose from where a side is open.
+	var savedSides []*db.CatalogRecipe
+	if sides.modelCount() > 0 {
+		saved, err := usableRecipes(ctx, store, householdID, profile, nil)
+		if err != nil {
+			log.Printf("plan: list saved sides for household %d: %v", householdID, err)
+		}
+		savedSides = sideRecipes(saved, nil)
+	}
+
 	var mix *RecipeMix
 	if free := want.Count() - len(requested); free > 0 {
 		saved, err := usableRecipes(ctx, store, householdID, profile, picked)
 		if err != nil {
 			log.Printf("plan: list saved recipes for household %d: %v", householdID, err)
 		}
+		saved = mealRecipes(saved, want.HasDessert())
 		// A recipe already cooked earlier this week is not offered again.
 		if len(eatenTitles) > 0 {
 			fresh := saved[:0]
@@ -206,7 +224,7 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		}
 	}
 
-	sysPmt, userPmt := BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, targets)
+	sysPmt, userPmt := BuildPromptTargets(hh, profile, stores, weekStart, weekEnd, requested, onHand, days, mix, eaten, targets, sides, savedSides)
 
 	plan, err := store.CreatePlan(ctx, db.CreatePlanParams{
 		HouseholdID: householdID,
@@ -258,6 +276,7 @@ func generate(ctx context.Context, store db.Store, gen llm.Generator, householdI
 		want:        want,
 		kept:        kept,
 		pins:        pins,
+		sides:       sides,
 		planID:      plan.ID,
 		pricer:      pricer,
 		gc:          &genToolCtx{store: store, householdID: householdID, profile: profile, checker: checker},
@@ -336,7 +355,9 @@ type genState struct {
 	// plan once it is saved (copyMeals).
 	kept []*db.Meal
 	// pins are slots decided by code (PinAsks), written after the model's.
-	pins   []Pin
+	pins []Pin
+	// sides are the side dishes wanted, beside meals and pins alike.
+	sides  sidePlan
 	planID int64
 	pricer Pricer
 	gc     *genToolCtx
@@ -430,6 +451,18 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 		return planID, fmt.Errorf("validate plan: %w", err)
 	}
 
+	// A side that cannot be used is left out; it never fails the plan.
+	var sides []GeneratedMeal
+	for _, gm := range gp.Sides {
+		one := []GeneratedMeal{gm}
+		if err := expandSavedRecipes(ctx, store, st.householdID, one, st.profile.TotalPortions(st.hh.HouseholdSize)); err != nil {
+			log.Printf("plan: drop side %q: %v", gm.Title, err)
+			continue
+		}
+		sides = append(sides, one[0])
+	}
+	gp.Sides = acceptSides(sides, st.sides, st.profile, st.profile.TotalPortions(st.hh.HouseholdSize))
+
 	if err := ValidateTargets(gp, st.profile, st.want); err != nil {
 		_ = store.UpdatePlanStatus(ctx, planID, "error")
 		return planID, fmt.Errorf("validate plan: %w", err)
@@ -461,6 +494,10 @@ func (st *genState) run(ctx context.Context, gen llm.Generator, j *Job) (int64, 
 	if len(st.pins) > 0 {
 		materializePins(ctx, store, st.householdID, planID, st.pins, float64(st.profile.TotalPortions(st.hh.HouseholdSize)))
 	}
+
+	// After the pins: a side can go with a meal placed by code.
+	persistSides(ctx, store, st.householdID, planID, aiRunID, gp.Sides, st.saveNew)
+	placeSavedSides(ctx, store, st.householdID, planID, st.weekStart, st.sides, nil)
 
 	// Mark leftover slots based on cooked-portions surplus (§5.6).
 	if err := PlanLeftovers(ctx, store, planID, st.profile.LeftoverTolerance); err != nil {
@@ -585,81 +622,116 @@ func persistPlan(ctx context.Context, store db.Store, householdID, planID int64,
 		}
 		mealDate := day.Format("2006-01-02")
 
-		meal, err := store.CreateMeal(ctx, db.CreateMealParams{
-			PlanID:         planID,
-			Day:            mealDate,
-			Slot:           gm.Slot,
-			Title:          gm.Title,
-			Effort:         gm.Effort,
-			Servings:       gm.Servings,
-			CookedPortions: gm.CookedPortions,
-			AIRunID:        aiRunID,
-		})
-		if err != nil {
-			return fmt.Errorf("create meal %s %s: %w", gm.Day, gm.Slot, err)
+		if gm.Slot == db.SlotDessert {
+			gm = withTag(gm, dessertTag)
 		}
-
-		stepsJSON, err := json.Marshal(gm.Steps)
-		if err != nil {
+		if err := persistDish(ctx, store, householdID, planID, aiRunID, mealDate, gm, nil, saveNew); err != nil {
 			return err
 		}
-		if err := store.CreateMealRecipe(ctx, db.CreateMealRecipeParams{
-			MealID:    meal.ID,
-			StepsJSON: string(stepsJSON),
-			Servings:  gm.Servings,
+	}
+	return nil
+}
+
+// persistSides writes the generated side dishes beside the meals they are
+// served with. One that fails is logged and left out.
+func persistSides(ctx context.Context, store db.Store, householdID, planID int64, aiRunID *int64, sides []GeneratedMeal, saveNew bool) {
+	if len(sides) == 0 {
+		return
+	}
+	mains, err := mainsBySlot(ctx, store, planID)
+	if err != nil {
+		log.Printf("plan: save sides: %v", err)
+		return
+	}
+	for _, gm := range sides {
+		main := mains[sideKey{gm.Day, gm.Slot}]
+		if main == nil {
+			continue
+		}
+		if err := persistDish(ctx, store, householdID, planID, aiRunID, main.Day, withTag(gm, sideTag), &main.ID, saveNew); err != nil {
+			log.Printf("plan: save side %q: %v", gm.Title, err)
+		}
+	}
+}
+
+// persistDish is persistPlan for one dish on one date, as a side of sideOf
+// when that is set.
+func persistDish(ctx context.Context, store db.Store, householdID, planID int64, aiRunID *int64, mealDate string, gm GeneratedMeal, sideOf *int64, saveNew bool) error {
+	meal, err := store.CreateMeal(ctx, db.CreateMealParams{
+		PlanID:         planID,
+		Day:            mealDate,
+		Slot:           gm.Slot,
+		Title:          gm.Title,
+		Effort:         gm.Effort,
+		Servings:       gm.Servings,
+		CookedPortions: gm.CookedPortions,
+		AIRunID:        aiRunID,
+		SideOfMealID:   sideOf,
+	})
+	if err != nil {
+		return fmt.Errorf("create meal %s %s: %w", gm.Day, gm.Slot, err)
+	}
+
+	stepsJSON, err := json.Marshal(gm.Steps)
+	if err != nil {
+		return err
+	}
+	if err := store.CreateMealRecipe(ctx, db.CreateMealRecipeParams{
+		MealID:    meal.ID,
+		StepsJSON: string(stepsJSON),
+		Servings:  gm.Servings,
+	}); err != nil {
+		return fmt.Errorf("create recipe for meal %d: %w", meal.ID, err)
+	}
+
+	for _, ing := range gm.Ingredients {
+		// Resolve the name to a catalog item now - EnsureItem tries an
+		// exact term, then the household's aliases, then a confident fuzzy
+		// match, and only creates a placeholder as a last resort. A
+		// failure here is non-fatal: an unlinked ingredient still shops,
+		// it just shows as unmatched on the list.
+		var itemID *int64
+		term := pricing.Normalize(ing.Name)
+		if it, ierr := catalog.EnsureItemWithHint(ctx, store, householdID, ing.Name, itemHintFrom(ing)); ierr != nil {
+			log.Printf("plan: link ingredient %q: %v", ing.Name, ierr)
+		} else if it != nil {
+			itemID = &it.ID
+			term = it.NormalizedTerm
+		}
+
+		if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
+			MealID:         meal.ID,
+			Name:           ing.Name,
+			Quantity:       ing.Quantity,
+			Unit:           ing.Unit,
+			NormalizedTerm: term,
+			ItemID:         itemID,
+			EstPriceCents:  ing.EstPriceCents,
 		}); err != nil {
-			return fmt.Errorf("create recipe for meal %d: %w", meal.ID, err)
+			return fmt.Errorf("create ingredient %q: %w", ing.Name, err)
 		}
+	}
 
-		for _, ing := range gm.Ingredients {
-			// Resolve the name to a catalog item now - EnsureItem tries an
-			// exact term, then the household's aliases, then a confident fuzzy
-			// match, and only creates a placeholder as a last resort. A
-			// failure here is non-fatal: an unlinked ingredient still shops,
-			// it just shows as unmatched on the list.
-			var itemID *int64
-			term := pricing.Normalize(ing.Name)
-			if it, ierr := catalog.EnsureItemWithHint(ctx, store, householdID, ing.Name, itemHintFrom(ing)); ierr != nil {
-				log.Printf("plan: link ingredient %q: %v", ing.Name, ierr)
-			} else if it != nil {
-				itemID = &it.ID
-				term = it.NormalizedTerm
-			}
-
-			if err := store.CreateMealIngredient(ctx, db.CreateMealIngredientParams{
-				MealID:         meal.ID,
-				Name:           ing.Name,
-				Quantity:       ing.Quantity,
-				Unit:           ing.Unit,
-				NormalizedTerm: term,
-				ItemID:         itemID,
-				EstPriceCents:  ing.EstPriceCents,
-			}); err != nil {
-				return fmt.Errorf("create ingredient %q: %w", ing.Name, err)
-			}
+	// Keep the recipe, not just this week's meal. Non-fatal: a plan that
+	// cooks is worth more than a catalog entry, and losing the whole
+	// generation over a duplicate title would be absurd.
+	//
+	// The meal is linked to that catalog entry so an edit to the recipe
+	// reaches it (SyncRecipeMeals).
+	//
+	// A meal that came from a saved recipe (expandSavedRecipes) is linked
+	// to that one directly: looking it up by title could land on another
+	// recipe that happens to share it.
+	recipeID := gm.RecipeID
+	if recipeID == 0 {
+		recipeID, err = linkGeneratedRecipe(ctx, store, householdID, gm, saveNew)
+		if err != nil {
+			log.Printf("plan: save recipe %q to catalog: %v", gm.Title, err)
 		}
-
-		// Keep the recipe, not just this week's meal. Non-fatal: a plan that
-		// cooks is worth more than a catalog entry, and losing the whole
-		// generation over a duplicate title would be absurd.
-		//
-		// The meal is linked to that catalog entry so an edit to the recipe
-		// reaches it (SyncRecipeMeals).
-		//
-		// A meal that came from a saved recipe (expandSavedRecipes) is linked
-		// to that one directly: looking it up by title could land on another
-		// recipe that happens to share it.
-		recipeID := gm.RecipeID
-		if recipeID == 0 {
-			recipeID, err = linkGeneratedRecipe(ctx, store, householdID, gm, saveNew)
-			if err != nil {
-				log.Printf("plan: save recipe %q to catalog: %v", gm.Title, err)
-			}
-		}
-		if recipeID != 0 {
-			if err := store.SetMealCatalogRecipe(ctx, meal.ID, &recipeID); err != nil {
-				log.Printf("plan: link meal %d to recipe %d: %v", meal.ID, recipeID, err)
-			}
+	}
+	if recipeID != 0 {
+		if err := store.SetMealCatalogRecipe(ctx, meal.ID, &recipeID); err != nil {
+			log.Printf("plan: link meal %d to recipe %d: %v", meal.ID, recipeID, err)
 		}
 	}
 	return nil

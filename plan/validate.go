@@ -3,6 +3,8 @@ package plan
 import (
 	"fmt"
 	"strings"
+
+	"goeat/db"
 )
 
 var validDays = map[string]bool{
@@ -11,7 +13,7 @@ var validDays = map[string]bool{
 }
 
 var validSlots = map[string]bool{
-	"breakfast": true, "lunch": true, "dinner": true,
+	"breakfast": true, "lunch": true, "dinner": true, db.SlotDessert: true,
 }
 
 var validEfforts = map[string]bool{

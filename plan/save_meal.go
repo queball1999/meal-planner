@@ -34,6 +34,13 @@ func SaveMealAsRecipe(ctx context.Context, store db.Store, householdID int64, me
 	}
 
 	gm := GeneratedMeal{Title: meal.Title, Servings: meal.BaseServings, CookedPortions: meal.BaseCookedPortions}
+	// Tagged for what it is, so it is never picked as somebody's dinner.
+	switch {
+	case meal.SideOfMealID != nil:
+		gm = withTag(gm, sideTag)
+	case meal.Slot == db.SlotDessert:
+		gm = withTag(gm, dessertTag)
+	}
 	if gm.Servings < 1 {
 		gm.Servings = meal.Servings
 	}

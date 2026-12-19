@@ -149,16 +149,15 @@ func AddLeftoverMeal(ctx context.Context, store db.Store, p LeftoverParams) (*Le
 		servings = 1
 	}
 
-	if err := replaceSlot(ctx, store, p.PlanID, p.Date, p.Slot); err != nil {
-		return nil, err
-	}
-
 	deps, err := store.ListLeftoversSourcedFromMeal(ctx, src.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list leftovers: %w", err)
 	}
 	spare := src.CookedPortions - src.Servings
 	for _, d := range deps {
+		if d.Day == p.Date && d.Slot == p.Slot {
+			continue // about to be replaced by this one
+		}
 		spare -= d.Servings
 	}
 	if spare < 0 {
@@ -172,7 +171,7 @@ func AddLeftoverMeal(ctx context.Context, store db.Store, p LeftoverParams) (*Le
 	// "Leftover" in the title is how the rest of the app recognises one
 	// (db.IsLeftoverTitle).
 	title := "Leftover " + src.Title
-	meal, err := store.CreateMeal(ctx, db.CreateMealParams{
+	meal, err := fillSlot(ctx, store, db.CreateMealParams{
 		PlanID:         p.PlanID,
 		Day:            p.Date,
 		Slot:           p.Slot,
@@ -330,6 +329,9 @@ type MoveResult struct {
 // ErrMealLocked is returned when a move would remove a locked meal.
 var ErrMealLocked = errors.New("that meal is locked")
 
+// ErrMoveSide is returned for a side dish: it goes where its meal goes.
+var ErrMoveSide = errors.New("that is a side dish - move the meal it is served with")
+
 // MoveMeal relocates a meal within its plan and settles what PlanMove said it
 // would disturb - the drag-and-drop on the plan board.
 func MoveMeal(ctx context.Context, store db.Store, p MoveParams) (*MoveResult, error) {
@@ -339,6 +341,9 @@ func MoveMeal(ctx context.Context, store db.Store, p MoveParams) (*MoveResult, e
 	}
 	if mover == nil {
 		return nil, fmt.Errorf("meal %d not found", p.MealID)
+	}
+	if mover.SideOfMealID != nil {
+		return nil, ErrMoveSide
 	}
 	res := &MoveResult{Title: mover.Title, FromDay: mover.Day, FromSlot: mover.Slot}
 	if mover.Day == p.Date && mover.Slot == p.Slot {

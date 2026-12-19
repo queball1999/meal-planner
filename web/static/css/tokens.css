@@ -53,12 +53,13 @@
     --meal-8-bg: #e0f7fa; --meal-8-text: #00838f; /* cyan */
 
     /* ── Meal slots ───────────────────────────────────────────────────
-       Breakfast / lunch / dinner each keep one hue everywhere they appear
+       Breakfast / lunch / dinner / dessert each keep one hue everywhere they appear
        (plan board, generate calendar, pickers). Borrowed from the meal-tag
        palette so every theme that restyles those restyles these too. */
     --slot-breakfast-bg: var(--meal-4-bg); --slot-breakfast-text: var(--meal-4-text); /* amber */
     --slot-lunch-bg:     var(--meal-3-bg); --slot-lunch-text:     var(--meal-3-text); /* teal */
     --slot-dinner-bg:    var(--meal-6-bg); --slot-dinner-text:    var(--meal-6-text); /* indigo */
+    --slot-dessert-bg:   var(--meal-5-bg); --slot-dessert-text:   var(--meal-5-text); /* pink */
 
     /* ── Layout ───────────────────────────────────────────────────────── */
     --nav-h:          56px;      /* sticky header height (§8.1) */

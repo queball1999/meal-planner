@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-var slotOrder = []string{"breakfast", "lunch", "dinner"}
-
 func (s *store) UpsertMealSlotHint(ctx context.Context, p UpsertMealSlotHintParams) error {
 	parsed := p.ParsedJSON
 	if parsed == "" {
@@ -49,9 +47,9 @@ func (s *store) GetMealSlotHints(ctx context.Context, householdID int64) ([]*Mea
 		return nil, err
 	}
 
-	// Return all three slots in fixed order, filling missing ones with defaults.
-	out := make([]*MealSlotHint, 0, 3)
-	for _, slot := range slotOrder {
+	// Return every slot in fixed order, filling missing ones with defaults.
+	out := make([]*MealSlotHint, 0, len(MealSlots))
+	for _, slot := range MealSlots {
 		if h, ok := bySlot[slot]; ok {
 			out = append(out, h)
 		} else {

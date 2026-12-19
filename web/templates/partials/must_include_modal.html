@@ -14,8 +14,9 @@
      GET /plan/generate/preview (the same resolveGenerateTarget the submit
      uses) and shows the dates on step 1, before anything is typed.
 
-     Four steps. Step 1 is "which meals": a day x breakfast/lunch/dinner
-     calendar (posted as slot=YYYY-MM-DD|slot). Only the ticked meals are
+     Four steps. Step 1 is "which meals": a day x breakfast/lunch/dinner/dessert
+     calendar (posted as slot=YYYY-MM-DD|slot, plus |N for N side dishes).
+     Desserts and sides are optional and start off every time. Only the ticked meals are
      planned; every other meal the week already has is kept as it is
      (plan.Targets). Step 2 is "anything you want to eat" (recipe picker + free
      text, and a slider - "novelty" - for how the meals nobody asked for are
@@ -57,22 +58,36 @@
       </label>
     </div>
 
-    <p class="text-muted">Tap the meals you want planned. Anything left unticked keeps whatever it already has.</p>
+    <p class="text-muted">Tap the meals you want planned. Anything left unticked keeps whatever it already has. Desserts are optional.</p>
 
     <div class="slot-toolbar" role="toolbar" aria-label="Quick select">
-      <button type="button" class="btn btn-secondary btn-sm" data-slot-quick="all">{{icon "check-all"}} Mark all</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-slot-quick="all" title="Every breakfast, lunch and dinner">{{icon "check-all"}} All meals</button>
       <button type="button" class="btn btn-secondary btn-sm slot-quick--breakfast" data-slot-quick="breakfast">{{icon "slot-breakfast"}} All breakfasts</button>
       <button type="button" class="btn btn-secondary btn-sm slot-quick--lunch" data-slot-quick="lunch">{{icon "slot-lunch"}} All lunches</button>
       <button type="button" class="btn btn-secondary btn-sm slot-quick--dinner" data-slot-quick="dinner">{{icon "slot-dinner"}} All dinners</button>
+      <button type="button" class="btn btn-secondary btn-sm slot-quick--dessert" data-slot-quick="dessert">{{icon "slot-dessert"}} All desserts</button>
       <button type="button" class="btn btn-ghost btn-sm" data-slot-quick="none">{{icon "check-none"}} Clear</button>
     </div>
 
     <div class="slot-picker" id="slot-picker" role="grid" aria-label="Meals to plan"></div>
     <div id="slot-inputs" hidden></div>
     <p class="field-hint" id="slot-count" aria-live="polite"></p>
+
+    {{/* Side dishes: off until asked for, then a count per ticked lunch or
+         dinner - so a holiday dinner can have five and Tuesday none. */}}
+    <div class="side-picker" id="side-picker">
+      <label class="toggle-wrap">
+        <input type="checkbox" id="side-toggle" aria-controls="side-list">
+        <span class="toggle-track"></span>
+        <span class="toggle-label">Add side dishes</span>
+      </label>
+      <p class="field-hint">For a holiday or a bigger dinner: pick how many sides go with which meal. The next step asks which ones.</p>
+      <div class="side-picker__list" id="side-list" hidden></div>
+    </div>
     <template id="slot-icon-breakfast">{{icon "slot-breakfast"}}</template>
     <template id="slot-icon-lunch">{{icon "slot-lunch"}}</template>
     <template id="slot-icon-dinner">{{icon "slot-dinner"}}</template>
+    <template id="slot-icon-dessert">{{icon "slot-dessert"}}</template>
 
     <div class="modal-dialog__footer modal-dialog__footer--sticky">
       <span class="field-hint modal-dialog__step">Step 1 of 4</span>
@@ -93,6 +108,11 @@
         {{end}}
       </div>
     </div>
+
+    {{/* "Which sides?" - one block per meal given side dishes on step 1, each
+         with its own box: a saved recipe, a name for the AI to write, or a
+         link. Built by renderSideAsks; hidden when no meal has sides. */}}
+    <div class="side-asks" id="side-asks" hidden></div>
 
     {{/* One box for everything: it filters saved recipes as you type; Add
          (or Enter) picks the match, asks for the typed name, or - for a
@@ -118,8 +138,9 @@
       <p class="field-hint">Loads what you asked for that week, so you can send it again or change it first.</p>
     </div>
 
-    {{/* Each picked recipe or named meal is a row: which slots it goes in,
-         every day or once, a note for the planner, and (owners) whether to
+    {{/* Each picked recipe or named meal is a row: which slots it goes in (or
+         which it is a side dish of), on which of the days ticked on step 1 or
+         every day, a note for the planner, and (owners) whether to
          remember it every week. See parseMealAsks for the fields. */}}
     <ul class="ask-list" id="must-include-selected" aria-live="polite"></ul>
     <p class="field-hint" id="ask-count" aria-live="polite"></p>
@@ -272,6 +293,8 @@
         step = n;
         steps.forEach(function (el, i) { el.hidden = i !== n - 1; });
         title.textContent = stepTitles[n - 1];
+        // Its day chips are the days ticked on step 1.
+        if (n === 2) { renderSelected(); renderSideAsks(); }
         if (n === 4) { renderSummary(); if (hasLLM) loadMix(); }
         // The step itself, not its first field: on a phone, focusing a text
         // field throws the keyboard up over the thing you were about to tap.
@@ -353,8 +376,12 @@
     // mirrored into hidden slot=DATE|SLOT inputs, which is all the server
     // reads. The weekday pattern last submitted (say, dinners only) is
     // remembered in this browser and used as the default for the next week.
-    var SLOTS = ['breakfast', 'lunch', 'dinner'];
-    var SLOT_LABELS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner' };
+    var SLOTS = ['breakfast', 'lunch', 'dinner', 'dessert'];
+    // Ticked by default and by "All meals"; dessert only ever on purpose.
+    var MEALS = ['breakfast', 'lunch', 'dinner'];
+    var SLOT_LABELS = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', dessert: 'Dessert' };
+    var WEEKDAYS = { Sun: 'sunday', Mon: 'monday', Tue: 'tuesday', Wed: 'wednesday', Thu: 'thursday', Fri: 'friday', Sat: 'saturday' };
+    var MAX_SIDES = 8;
     var PATTERN_KEY = 'genSlotPattern';
     var slotPicker = document.getElementById('slot-picker');
     var slotInputs = document.getElementById('slot-inputs');
@@ -371,10 +398,11 @@
     }
     function savePattern() {
         // weekday -> slots, e.g. {"Mon":["dinner"]}, from the days not past.
+        // Desserts and sides are not remembered: they start off every week.
         var pat = {};
         calendar.forEach(function (d) {
             if (d.past) return;
-            pat[d.day] = SLOTS.filter(function (sl) { return picked[d.date + '|' + sl]; });
+            pat[d.day] = MEALS.filter(function (sl) { return picked[d.date + '|' + sl]; });
         });
         try { localStorage.setItem(PATTERN_KEY, JSON.stringify(pat)); } catch (e) { /* private mode */ }
     }
@@ -384,8 +412,8 @@
         var pat = storedPattern();
         calendar.forEach(function (d) {
             if (d.past) return;
-            var slots = pat && pat[d.day] ? pat[d.day] : SLOTS;
-            slots.forEach(function (sl) { if (SLOTS.indexOf(sl) >= 0) picked[d.date + '|' + sl] = true; });
+            var slots = pat && pat[d.day] ? pat[d.day] : MEALS;
+            slots.forEach(function (sl) { if (MEALS.indexOf(sl) >= 0) picked[d.date + '|' + sl] = true; });
         });
     }
 
@@ -430,8 +458,8 @@
             lab.appendChild(dn);
             lab.appendChild(dl);
             lab.addEventListener('click', function () {
-                var all = SLOTS.every(function (sl) { return picked[d.date + '|' + sl]; });
-                SLOTS.forEach(function (sl) { setPicked(d.date + '|' + sl, !all); });
+                var all = MEALS.every(function (sl) { return picked[d.date + '|' + sl]; });
+                (all ? SLOTS : MEALS).forEach(function (sl) { setPicked(d.date + '|' + sl, !all); });
                 slotsChanged();
             });
             row.appendChild(lab);
@@ -464,7 +492,7 @@
         if (what === 'none') { picked = {}; slotsChanged(); return; }
         var live = calendar.filter(function (d) { return !d.past; });
         if (!live.length) live = calendar;
-        var slots = what === 'all' ? SLOTS : [what];
+        var slots = what === 'all' ? MEALS : [what];
         var all = live.every(function (d) {
             return slots.every(function (sl) { return picked[d.date + '|' + sl]; });
         });
@@ -488,9 +516,10 @@
             var inp = document.createElement('input');
             inp.type = 'hidden';
             inp.name = 'slot';
-            inp.value = key;
+            inp.value = key + (sidesOf(key) ? '|' + sidesOf(key) : '');
             slotInputs.appendChild(inp);
         });
+        renderSides();
         var n = pickedCount();
         var replaced = 0, kept = 0;
         calendar.forEach(function (d) {
@@ -502,6 +531,7 @@
         var bits = [count(n, 'meal', 'meals') + ' to plan'];
         if (replaced) bits.push(count(replaced, 'planned meal', 'planned meals') + ' replaced');
         if (kept) bits.push(count(kept, 'meal', 'meals') + ' kept as they are');
+        if (sideTotal()) bits.push(count(sideTotal(), 'side dish', 'side dishes'));
         slotCount.textContent = bits.join(' · ');
     }
 
@@ -510,6 +540,82 @@
     function slotsChanged() {
         syncSlots();
         if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
+    }
+
+    // ── Step 1: side dishes ──────────────────────────────────────────────
+    // "date|slot" -> how many. Only counts while the toggle is on and the
+    // meal is ticked; posted on the end of that meal's slot value.
+    var sides = {};
+    var sideToggle = document.getElementById('side-toggle');
+    var sideList = document.getElementById('side-list');
+    var SIDE_SLOTS = ['lunch', 'dinner'];
+
+    function sidesOf(key) { return sideToggle.checked && picked[key] ? (sides[key] || 0) : 0; }
+    function sideTotal() {
+        return Object.keys(sides).reduce(function (n, key) { return n + sidesOf(key); }, 0);
+    }
+
+    function renderSides() {
+        sideList.hidden = !sideToggle.checked;
+        // Keep the keyboard where it was: every press redraws the rows.
+        var focus = document.activeElement && sideList.contains(document.activeElement)
+            ? document.activeElement.dataset.sideKey : '';
+        sideList.innerHTML = '';
+        if (!sideToggle.checked) return;
+        calendar.forEach(function (d) {
+            SIDE_SLOTS.forEach(function (sl) {
+                var key = d.date + '|' + sl;
+                if (!picked[key]) return;
+                var n = sides[key] || 0;
+                var row = document.createElement('div');
+                row.className = 'side-picker__row slot--' + sl + (n ? ' is-picked' : '');
+                var name = document.createElement('span');
+                name.textContent = d.day + ' ' + d.label + ' ' + SLOT_LABELS[sl].toLowerCase();
+                var step = document.createElement('span');
+                step.className = 'qty-stepper';
+                function btn(dir, label, iconId) {
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'qty-stepper__btn';
+                    b.dataset.sideKey = key + '|' + dir;
+                    b.innerHTML = document.getElementById(iconId).innerHTML;
+                    b.setAttribute('aria-label', label + ' with ' + name.textContent);
+                    b.disabled = dir < 0 ? n === 0 : n >= MAX_SIDES;
+                    b.addEventListener('click', function () {
+                        sides[key] = Math.min(MAX_SIDES, Math.max(0, n + dir));
+                        slotsChanged();
+                    });
+                    return b;
+                }
+                var num = document.createElement('span');
+                num.className = 'side-picker__n';
+                num.textContent = n;
+                step.appendChild(btn(-1, 'One side fewer', 'onhand-icon-minus'));
+                step.appendChild(num);
+                step.appendChild(btn(1, 'One more side', 'onhand-icon-plus'));
+                row.appendChild(name);
+                row.appendChild(step);
+                sideList.appendChild(row);
+            });
+        });
+        if (!sideList.children.length) sideList.textContent = 'Tick a lunch or dinner above to give it sides.';
+        if (focus) {
+            var again = sideList.querySelector('[data-side-key="' + focus + '"]');
+            if (again) again.focus();
+        }
+    }
+    sideToggle.addEventListener('change', slotsChanged);
+
+    function sideLines() {
+        // "Fri dinner: 3 side dishes", for the review step.
+        var out = [];
+        calendar.forEach(function (d) {
+            SIDE_SLOTS.forEach(function (sl) {
+                var n = sidesOf(d.date + '|' + sl);
+                if (n) out.push(d.day + ' ' + SLOT_LABELS[sl].toLowerCase() + ': ' + count(n, 'side dish', 'side dishes'));
+            });
+        });
+        return out;
     }
 
     function pickedLines() {
@@ -606,6 +712,7 @@
             '&scope=' + encodeURIComponent(scopeInput.value) +
             '&novelty=' + encodeURIComponent(noveltyEl.value) +
             '&asked=' + asked + '&meals=' + pickedCount() +
+            '&desserts=' + (Object.keys(picked).some(function (k) { return /\|dessert$/.test(k); }) ? 1 : 0) +
             '&recipe_ids=' + encodeURIComponent(ids.join(',')),
             { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
@@ -644,8 +751,9 @@
         summaryEl.innerHTML = '';
         summaryRow('When', [preview ? preview.week_label : whenEl.textContent]);
         summaryRow('Meals to plan', pickedLines().length ? pickedLines() : ['None ticked.'], slotCount.textContent);
+        if (sideLines().length) summaryRow('Side dishes', sideLines(), 'Any you asked for by name count towards these.');
 
-        var asked = asks.map(askText);
+        var asked = liveAsks().map(askText);
         textEl.value.split('\n').forEach(function (line) {
             if (line.trim()) asked.push(line.trim());
         });
@@ -1106,7 +1214,8 @@
         if (kind === 'ok') setTimeout(function () { li.remove(); }, 4000);
     }
 
-    function importLink(url) {
+    // sideFor ({key, slot, day}) makes the import a side of that meal.
+    function importLink(url, sideFor) {
         if (importing[url]) return;
         importing[url] = true;
         importStatus(url, 'Importing ' + url + '…', 'busy');
@@ -1123,7 +1232,12 @@
                     importStatus(url, (d && d.error) || 'Couldn\'t import ' + url, 'error');
                     return;
                 }
-                addAsk({ recipe_id: d.recipe_id, title: d.title || url });
+                if (sideFor) {
+                    addAsk({ recipe_id: d.recipe_id, title: d.title || url, slots: [sideFor.slot], days: [sideFor.day], side: true }, { group: sideFor.key });
+                    renderSideAsks();
+                } else {
+                    addAsk({ recipe_id: d.recipe_id, title: d.title || url });
+                }
                 renderSelected();
                 renderList(lastRows);
                 importStatus(url, (d.note === 'imported' ? 'Imported ' : 'Added ') + (d.title || url) +
@@ -1140,19 +1254,65 @@
     function askSlotList(a) { return SLOTS.filter(function (sl) { return a.slots[sl]; }); }
 
     // How many of the ticked calendar slots an ask takes, for the mix count.
+    // A side dish takes none.
     function askSlotsUsed(a) {
-        if (!a.every || !askSlotList(a).length) return 1;
+        if (a.side) return 0;
+        var days = askDayList(a);
+        if (!a.every && Object.keys(a.days).length && !days.length) return 0; // left out
+        if (!askSlotList(a).length) return days.length || 1;
+        if (!a.every && !days.length) return 1;
         var n = 0;
         askSlotList(a).forEach(function (sl) {
-            calendar.forEach(function (d) { if (picked[d.date + '|' + sl]) n++; });
+            calendar.forEach(function (d) {
+                if (picked[d.date + '|' + sl] && (a.every || days.indexOf(d) >= 0)) n++;
+            });
         });
         return n || 1;
+    }
+
+    // The slots an ask can sit in, for working out which days it can go on: a
+    // side goes with dinner unless told otherwise, anything else anywhere.
+    function askReach(a) {
+        var sl = askSlotList(a);
+        if (sl.length) return sl;
+        return a.side ? ['dinner'] : MEALS;
+    }
+    // The days step 1 ticked for this ask, and which of them it is set to.
+    function askDayChoices(a) {
+        var reach = askReach(a);
+        return calendar.filter(function (d) {
+            return reach.some(function (sl) { return picked[d.date + '|' + sl]; });
+        });
+    }
+    function askDayList(a) {
+        if (a.every) return [];
+        return askDayChoices(a).filter(function (d) { return a.days[WEEKDAYS[d.day]]; });
+    }
+
+    // Another row already set to one of the same meals: only the first can
+    // have it, so say so rather than lose one quietly.
+    function askClash(a) {
+        if (a.side || !askSlotList(a).length) return '';
+        var mine = askDayList(a);
+        for (var i = 0; i < asks.length; i++) {
+            var b = asks[i];
+            if (b === a) return '';
+            if (b.side || b.every) continue;
+            var sl = askSlotList(b).filter(function (x) { return a.slots[x]; })[0];
+            var day = sl && askDayList(b).filter(function (d) { return mine.indexOf(d) >= 0; })[0];
+            if (day) return b.title + ' already has ' + day.day + ' ' + SLOT_LABELS[sl].toLowerCase() + ' - pick another day or meal for one of them.';
+        }
+        return '';
     }
 
     function askText(a) {
         var t = a.title + (a.recipeId ? ' (saved recipe)' : '');
         var sl = askSlotList(a).map(function (x) { return SLOT_LABELS[x].toLowerCase(); });
-        if (sl.length) t += a.every ? ' - every ' + sl.join(' and every ') : ' - for ' + sl.join(' or ');
+        var days = askDayList(a).map(function (d) { return d.day; });
+        if (a.side) t += ' - side with ' + (a.every ? 'every ' + sl.join(' and every ') : (sl.length ? sl : ['dinner']).join(' and '));
+        else if (sl.length) t += a.every ? ' - every ' + sl.join(' and every ') : ' - for ' + sl.join(days.length ? ' and ' : ' or ');
+        if (days.length) t += ' on ' + days.join(', ');
+        else if (!a.every && Object.keys(a.days).length) t += ' (left out - its day is not being planned)';
         if (a.note) t += ' - "' + a.note + '"';
         return t;
     }
@@ -1165,22 +1325,228 @@
             recipeId: src.recipe_id || 0,
             title: src.title || '',
             slots: {},
+            days: {},
+            side: !!src.side,
             every: !!src.every_day,
             note: src.note || '',
             remember: !!opts.remember,
         };
         (src.slots || []).forEach(function (sl) { if (SLOT_LABELS[sl]) a.slots[sl] = true; });
+        (src.days || []).forEach(function (d) { a.days[d] = true; });
         if (!a.title) return null;
+        // The same side can go with two meals; a meal is only asked for once.
+        if (opts.group) {
+            a.group = opts.group;
+            var twin = asks.filter(function (x) {
+                return x.group === a.group && x.title.toLowerCase() === a.title.toLowerCase();
+            })[0];
+            if (twin) return twin;
+            asks.push(a);
+            return a;
+        }
         if (a.recipeId && selected[a.recipeId]) return selected[a.recipeId];
         asks.push(a);
         if (a.recipeId) selected[a.recipeId] = a;
         return a;
     }
 
+    // Sides picked for a meal that no longer has any (step 1 was changed) are
+    // kept in case it gets them back, but are not part of the request.
+    function liveAsks() {
+        return asks.filter(function (a) { return !a.group || sidesOf(a.group) > 0; });
+    }
+
+    // ── Step 2: which sides ──────────────────────────────────────────────
+    var sideAsksEl = document.getElementById('side-asks');
+
+    // Sides from the list below that are set to this very meal.
+    function otherSides(d, sl) {
+        return asks.filter(function (a) {
+            return a.side && !a.group && askReach(a).indexOf(sl) >= 0 &&
+                (a.every || askDayList(a).indexOf(d) >= 0);
+        });
+    }
+
+    function renderSideAsks(focusKey) {
+        sideAsksEl.innerHTML = '';
+        calendar.forEach(function (d) {
+            SIDE_SLOTS.forEach(function (sl) {
+                if (sidesOf(d.date + '|' + sl)) sideAsksEl.appendChild(sideAskBlock(d, sl, focusKey));
+            });
+        });
+        sideAsksEl.hidden = !sideAsksEl.children.length;
+        if (focusKey) {
+            var box = sideAsksEl.querySelector('input[data-side-box="' + focusKey + '"]');
+            if (box) box.focus();
+        }
+    }
+
+    function sideAskBlock(d, sl) {
+        var key = d.date + '|' + sl;
+        var want = sidesOf(key);
+        var mine = asks.filter(function (a) { return a.group === key; });
+        var others = otherSides(d, sl);
+        var left = want - mine.length - others.length;
+        var label = d.day + ' ' + d.label + ' ' + SLOT_LABELS[sl].toLowerCase();
+
+        var block = document.createElement('section');
+        block.className = 'side-asks__block';
+        block.setAttribute('aria-label', 'Sides with ' + label);
+        var h = document.createElement('strong');
+        h.textContent = 'Which sides with ' + label + '?';
+        block.appendChild(h);
+        var hint = document.createElement('p');
+        hint.className = 'field-hint';
+        var chosen = mine.length + others.length;
+        hint.textContent = chosen + ' of ' + Math.max(want, chosen) + ' chosen.' + (left > 0
+            ? (hasLLM ? ' The AI picks ' : ' Your saved recipes tagged "side" fill ') + (chosen ? 'the other ' + left : (left === 1 ? 'it' : 'all ' + left)) + ' unless you do.'
+            : '') + (others.length ? ' Includes ' + others.map(function (a) { return a.title; }).join(', ') + ' from the list below.' : '');
+        block.appendChild(hint);
+
+        mine.forEach(function (a) {
+            var row = document.createElement('div');
+            row.className = 'side-asks__row';
+            var ic = document.createElement('span');
+            ic.className = 'ask-row__icon';
+            ic.innerHTML = tplIcon(a.recipeId ? 'ask-icon-recipe' : 'ask-icon-note');
+            var name = document.createElement('span');
+            name.className = 'side-asks__title';
+            name.textContent = a.title; // user input: textContent only
+            var noteField = hidden('ask_note', a.note);
+            var note = document.createElement('input');
+            note.type = 'text';
+            note.className = 'field-input side-asks__note';
+            note.maxLength = 300;
+            note.placeholder = 'Note (optional)';
+            note.setAttribute('aria-label', 'Note for ' + a.title);
+            note.value = a.note;
+            note.addEventListener('input', function () { a.note = note.value; noteField.value = note.value; });
+            var rm = document.createElement('button');
+            rm.type = 'button';
+            rm.className = 'chip__remove';
+            rm.setAttribute('aria-label', 'Remove ' + a.title);
+            rm.textContent = '×';
+            rm.addEventListener('click', function () { removeAsk(a); });
+            row.appendChild(ic);
+            row.appendChild(name);
+            row.appendChild(note);
+            row.appendChild(rm);
+            // The same index-aligned fields as an ask row (parseMealAsks).
+            row.appendChild(hidden('ask_recipe_id', a.recipeId ? String(a.recipeId) : ''));
+            row.appendChild(hidden('ask_title', a.title));
+            row.appendChild(hidden('ask_slots', sl));
+            row.appendChild(hidden('ask_every', '0'));
+            row.appendChild(hidden('ask_days', WEEKDAYS[d.day]));
+            row.appendChild(hidden('ask_side', '1'));
+            row.appendChild(noteField);
+            row.appendChild(hidden('ask_remember', '0'));
+            if (a.recipeId) row.appendChild(hidden('recipe_ids', String(a.recipeId)));
+            block.appendChild(row);
+        });
+        if (left > 0) block.appendChild(sideAskBox(d, sl, key, label));
+        return block;
+    }
+
+    // The add box of one block: recipes tagged as sides list first.
+    function sideAskBox(d, sl, key, label) {
+        var wrap = document.createElement('div');
+        var bar = document.createElement('div');
+        bar.className = 'ask-search';
+        var box = document.createElement('input');
+        box.type = 'search';
+        box.className = 'field-input';
+        box.autocomplete = 'off';
+        box.maxLength = 300;
+        box.dataset.sideBox = key;
+        box.placeholder = 'Search your recipes, name a side, or paste a link';
+        box.setAttribute('aria-label', 'Add a side with ' + label);
+        var browse = document.createElement('button');
+        browse.type = 'button';
+        browse.className = 'btn btn-secondary';
+        browse.textContent = 'Browse';
+        browse.setAttribute('aria-label', 'Browse recipes for sides with ' + label);
+        browse.setAttribute('aria-pressed', 'false');
+        var add = document.createElement('button');
+        add.type = 'button';
+        add.className = 'btn btn-primary';
+        add.innerHTML = document.getElementById('onhand-icon-plus').innerHTML;
+        add.appendChild(document.createTextNode(' Add'));
+        add.setAttribute('aria-label', 'Add this side with ' + label);
+        var results = document.createElement('ul');
+        results.className = 'recipe-picker recipe-picker--drop';
+        results.setAttribute('aria-label', 'Saved recipes');
+        results.hidden = true;
+        bar.appendChild(box);
+        bar.appendChild(browse);
+        bar.appendChild(add);
+        wrap.appendChild(bar);
+        wrap.appendChild(results);
+
+        var seq = 0, timer, open = false;
+        function find(text) {
+            return fetch('/plan/recipe-options?for=side&q=' + encodeURIComponent(text), { headers: { 'Accept': 'application/json' } })
+                .then(function (r) { return r.json(); })
+                .then(function (res) { return (res && res.recipes) || []; })
+                .catch(function () { return []; });
+        }
+        function choose(src) {
+            addAsk({ recipe_id: src.id, title: src.title, slots: [sl], days: [WEEKDAYS[d.day]], side: true }, { group: key });
+            renderSelected();
+            renderSideAsks(key);
+            if (window.goeat && window.goeat.markModalDirty) window.goeat.markModalDirty(modal);
+        }
+        function show() {
+            var text = box.value.trim();
+            var mySeq = ++seq;
+            if (URL_RE.test(text) || (!text && !open)) { results.hidden = true; return; }
+            find(text).then(function (found) {
+                if (mySeq !== seq) return; // typed on since
+                results.innerHTML = '';
+                found.forEach(function (rc) {
+                    var li = document.createElement('li');
+                    li.className = 'recipe-picker__row';
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'recipe-picker__btn';
+                    var t = document.createElement('span');
+                    t.className = 'recipe-picker__title';
+                    t.textContent = rc.title;
+                    b.appendChild(t);
+                    b.addEventListener('click', function () { choose(rc); });
+                    li.appendChild(b);
+                    results.appendChild(li);
+                });
+                results.hidden = !found.length;
+            });
+        }
+        // Only an exact title counts as the saved recipe: "rolls" should not
+        // turn into Cinnamon Rolls. A near match is one tap away in the list.
+        function submit() {
+            var text = box.value.trim();
+            if (!text) { open = true; show(); box.focus(); return; }
+            if (URL_RE.test(text)) { box.value = ''; importLink(text, { key: key, slot: sl, day: WEEKDAYS[d.day] }); return; }
+            add.disabled = true;
+            find(text).then(function (found) {
+                var hit = found.filter(function (rc) { return rc.title.toLowerCase() === text.toLowerCase(); })[0];
+                choose(hit || { id: 0, title: text });
+            });
+        }
+        box.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(show, 200); });
+        box.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+        add.addEventListener('click', submit);
+        browse.addEventListener('click', function () {
+            open = !open;
+            browse.setAttribute('aria-pressed', open ? 'true' : 'false');
+            show();
+        });
+        return wrap;
+    }
+
     function removeAsk(a) {
         asks = asks.filter(function (x) { return x !== a; });
-        if (a.recipeId) delete selected[a.recipeId];
+        if (a.recipeId && selected[a.recipeId] === a) delete selected[a.recipeId];
         renderSelected();
+        renderSideAsks();
         renderList(lastRows);
     }
 
@@ -1215,10 +1581,11 @@
     function renderSelected() {
         selectedRow.innerHTML = '';
         var everyWeek = asks.filter(function (a) { return a.remember; }).length;
-        askCount.textContent = asks.length
-            ? count(asks.length, 'meal', 'meals') + ' asked for' + (everyWeek ? ' · ' + everyWeek + ' every week' : '')
+        var listed = asks.filter(function (a) { return !a.group; });
+        askCount.textContent = listed.length
+            ? count(listed.length, 'dish', 'dishes') + ' asked for' + (everyWeek ? ' · ' + everyWeek + ' every week' : '')
             : 'Nothing added yet - the plan decides every meal.';
-        asks.forEach(function (a) {
+        listed.forEach(function (a) {
             var li = document.createElement('li');
             li.className = 'ask-row';
 
@@ -1263,19 +1630,81 @@
                 b.appendChild(document.createTextNode(SLOT_LABELS[sl]));
                 b.addEventListener('click', function () {
                     if (a.slots[sl]) delete a.slots[sl]; else a.slots[sl] = true;
+                    if (sl === 'dessert') a.side = false;
+                    if (!askSlotList(a).length) a.every = false;
                     renderSelected();
                 });
                 slotsWrap.appendChild(b);
             });
+            var sideBtn = document.createElement('button');
+            sideBtn.type = 'button';
+            sideBtn.className = 'ask-slot slot--side' + (a.side ? ' is-picked' : '');
+            sideBtn.setAttribute('aria-pressed', a.side ? 'true' : 'false');
+            sideBtn.title = 'Serve it as a side dish with that meal';
+            sideBtn.innerHTML = document.getElementById('onhand-icon-plus').innerHTML;
+            sideBtn.appendChild(document.createTextNode('Side'));
+            sideBtn.addEventListener('click', function () {
+                a.side = !a.side;
+                if (a.side) {
+                    delete a.slots.dessert;
+                    if (!askSlotList(a).length) a.slots.dinner = true;
+                }
+                renderSelected();
+            });
+            slotsWrap.appendChild(sideBtn);
             opts.appendChild(slotsWrap);
-            var every = toggle('Every day', a.every, function (on) { a.every = on; renderSelected(); });
+            var every = toggle('Every day', a.every, function (on) { a.every = on; if (on) a.days = {}; renderSelected(); });
             if (!askSlotList(a).length) {
                 every.querySelector('input').disabled = true;
-                every.title = 'Pick breakfast, lunch or dinner first';
+                every.title = 'Pick which meal first';
             }
             opts.appendChild(every);
             if (canOwn) opts.appendChild(toggle('Remember every week', a.remember, function (on) { a.remember = on; renderSelected(); }));
             li.appendChild(opts);
+
+            // Which of step 1's days: tick any number, or none to let the
+            // plan choose.
+            var dayChoices = askDayChoices(a);
+            var dayWrap = document.createElement('div');
+            dayWrap.className = 'ask-row__days';
+            dayWrap.setAttribute('role', 'group');
+            dayWrap.setAttribute('aria-label', 'Which days for ' + a.title);
+            var dayLabel = document.createElement('span');
+            dayLabel.className = 'ask-row__days-label';
+            dayLabel.textContent = dayChoices.length ? 'On' : 'You have not ticked that meal on any day - go back a step to add one.';
+            dayWrap.appendChild(dayLabel);
+            dayChoices.forEach(function (d) {
+                var wd = WEEKDAYS[d.day];
+                var on = a.every || !!a.days[wd];
+                var lab = document.createElement('label');
+                lab.className = 'ask-slot ask-day' + (on ? ' is-picked' : '');
+                var cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = on;
+                cb.addEventListener('change', function () {
+                    if (a.every) {
+                        // Unticking one day of "every day" leaves the others.
+                        a.every = false;
+                        a.days = {};
+                        dayChoices.forEach(function (o) { a.days[WEEKDAYS[o.day]] = true; });
+                    }
+                    if (cb.checked) a.days[wd] = true; else delete a.days[wd];
+                    renderSelected();
+                });
+                lab.appendChild(cb);
+                lab.appendChild(document.createTextNode(d.day + ' ' + d.label));
+                dayWrap.appendChild(lab);
+            });
+            li.appendChild(dayWrap);
+            var clash = askClash(a);
+            var where = document.createElement('p');
+            where.className = 'field-hint ask-row__where';
+            var offDays = !a.every && Object.keys(a.days).length > 0 && !askDayList(a).length;
+            where.textContent = clash || (offDays ? 'The day it is set to is not being planned, so it is left out this time.'
+                : !dayChoices.length || a.every || askDayList(a).length ? ''
+                    : 'No day ticked: it is served once, on a day the plan picks.');
+            where.hidden = !where.textContent;
+            li.appendChild(where);
 
             var note = document.createElement('input');
             note.type = 'text';
@@ -1292,6 +1721,10 @@
             li.appendChild(hidden('ask_title', a.title));
             li.appendChild(hidden('ask_slots', askSlotList(a).join(',')));
             li.appendChild(hidden('ask_every', a.every && askSlotList(a).length ? '1' : '0'));
+            // Every day it is set to, ticked this week or not: a remembered
+            // Friday rule must survive a week with no Friday in it.
+            li.appendChild(hidden('ask_days', a.every ? '' : Object.keys(a.days).join(',')));
+            li.appendChild(hidden('ask_side', a.side ? '1' : '0'));
             var noteInput = hidden('ask_note', a.note);
             li.appendChild(noteInput);
             li.appendChild(hidden('ask_remember', a.remember ? '1' : '0'));
@@ -1299,6 +1732,7 @@
 
             selectedRow.appendChild(li);
         });
+        if (step === 2 && !sideAsksEl.contains(document.activeElement)) renderSideAsks();
     }
 
     // The one box: Add (or Enter) imports a link, picks the recipe whose
@@ -1425,6 +1859,9 @@
         browsing = false;
         browseBtn.setAttribute('aria-pressed', 'false');
         picked = {};
+        sides = {};
+        sideToggle.checked = false;
+        renderSides();
         slotPicker.innerHTML = '';
         slotCount.textContent = '';
         rollOffer = null;

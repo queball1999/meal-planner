@@ -37,7 +37,7 @@ type GeneratedConversion struct {
 // GeneratedMeal is one meal in the LLM's JSON output (§7.4).
 type GeneratedMeal struct {
 	Day            string                `json:"day"`  // "sunday"…"saturday"
-	Slot           string                `json:"slot"` // "breakfast"|"lunch"|"dinner"
+	Slot           string                `json:"slot"` // one of db.MealSlots
 	Title          string                `json:"title"`
 	Effort         string                `json:"effort"` // "quick"|"standard"|"elaborate"
 	Servings       int                   `json:"servings"`
@@ -62,6 +62,9 @@ type GeneratedMeal struct {
 // GeneratedPlan is the top-level LLM JSON response (§7.4).
 type GeneratedPlan struct {
 	Meals []GeneratedMeal `json:"meals"`
+	// Sides are side dishes, each with the day and slot of the meal it is
+	// served with. Only returned when asked for (writeSidesPrompt).
+	Sides []GeneratedMeal `json:"sides,omitempty"`
 }
 
 // PreferenceProfile is the resolved input to the generation prompt (§4.6).
@@ -77,6 +80,8 @@ type PreferenceProfile struct {
 	EffortBreakfast   string
 	EffortLunch       string
 	EffortDinner      string
+	HintsDessert      string // used only when a dessert is planned
+	EffortDessert     string
 	FeedbackLiked     []string // recent liked meal titles
 	FeedbackDisliked  []string // recent disliked meal titles
 

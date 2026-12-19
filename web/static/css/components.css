@@ -1679,6 +1679,7 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
 .cal-meal--breakfast .cal-meal__slot { color: #f59e0b; }
 .cal-meal--lunch     .cal-meal__slot { color: #10b981; }
 .cal-meal--dinner    .cal-meal__slot { color: #6366f1; }
+.cal-meal--dessert   .cal-meal__slot { color: #ec4899; }
 .cal-meal__title {
     color: var(--text);
     text-decoration: none;
@@ -1904,6 +1905,28 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
 .meal-card--breakfast { border-left-color: var(--slot-breakfast-text); }
 .meal-card--lunch     { border-left-color: var(--slot-lunch-text); }
 .meal-card--dinner    { border-left-color: var(--slot-dinner-text); }
+.meal-card--dessert   { border-left-color: var(--slot-dessert-text); }
+/* An empty dessert slot: optional, so just a quiet button, not a card asking
+ * to be filled. Still somewhere a meal can be dropped. */
+.meal-card--optional {
+    min-height: 0;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+}
+.meal-card__add-optional { width: 100%; justify-content: center; color: var(--text-muted); }
+.meal-card__add-optional:hover { background: var(--slot-bg); color: var(--slot-text); }
+/* Side dishes, under the meal they are served with. */
+.meal-card__sides {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: var(--text-sm);
+}
+.meal-card__sides li { display: flex; align-items: center; gap: var(--sp-1); }
+.meal-card__sides li::before { content: "+"; color: var(--text-muted); }
+.meal-card__sides a { flex: 1 1 auto; min-width: 0; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.meal-card__sides a:hover { text-decoration: underline; }
 .meal-card--empty { background: transparent; border-style: dashed; justify-content: flex-start; }
 /* Locked: an accent border, not an inset ring (§4.11). The left edge keeps
  * its meal-slot colour. */
@@ -1991,6 +2014,7 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
     .plan-banner,
     .plan-col__controls,
     .meal-card__actions,
+    .meal-card__sides .chip__remove,
     .meal-card__fill { display: none !important; }
 
     .page-header { margin-bottom: 8px; }
@@ -2014,7 +2038,7 @@ details[open] > .llm-debug-summary::before { transform: rotate(90deg); }
         break-inside: avoid;
         font-size: 11px;
     }
-    .meal-card__title, .meal-card__slot, .meal-card__meta, .meal-card__empty { color: #000; }
+    .meal-card__title, .meal-card__slot, .meal-card__meta, .meal-card__empty, .meal-card__sides a { color: #000; }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -3796,17 +3820,20 @@ img[data-lightbox]:focus-visible { outline: 2px solid var(--accent); outline-off
 }
 
 /* ── Meal-slot identity ──────────────────────────────────────────────────
-   Breakfast / lunch / dinner each keep one tint (tokens.css --slot-*):
+   Breakfast / lunch / dinner / dessert each keep one tint (tokens.css --slot-*):
    the generate calendar, the plan board's slot labels, the quick-select
    buttons. State is always a fill, never an outline (no rings on rounded
    shapes). */
 .slot--breakfast { --slot-bg: var(--slot-breakfast-bg); --slot-text: var(--slot-breakfast-text); }
 .slot--lunch     { --slot-bg: var(--slot-lunch-bg);     --slot-text: var(--slot-lunch-text); }
 .slot--dinner    { --slot-bg: var(--slot-dinner-bg);    --slot-text: var(--slot-dinner-text); }
+.slot--dessert   { --slot-bg: var(--slot-dessert-bg);   --slot-text: var(--slot-dessert-text); }
+.slot--side      { --slot-bg: var(--accent-bg);         --slot-text: var(--accent-text); }
 
 .slot-quick--breakfast .icon { color: var(--slot-breakfast-text); }
 .slot-quick--lunch .icon     { color: var(--slot-lunch-text); }
 .slot-quick--dinner .icon    { color: var(--slot-dinner-text); }
+.slot-quick--dessert .icon   { color: var(--slot-dessert-text); }
 
 /* ── Generate dialog, step 1: which meals ───────────────────────────────── */
 .slot-toolbar {
@@ -3823,7 +3850,7 @@ img[data-lightbox]:focus-visible { outline: 2px solid var(--accent); outline-off
 
 .slot-picker__row {
     display: grid;
-    grid-template-columns: 5.5rem repeat(3, minmax(0, 1fr));
+    grid-template-columns: 5.5rem repeat(4, minmax(0, 1fr));
     gap: var(--sp-1);
     align-items: stretch;
 }
@@ -3905,11 +3932,49 @@ img[data-lightbox]:focus-visible { outline: 2px solid var(--accent); outline-off
 .slot-cell.is-picked .icon { opacity: 1; }
 
 @media (max-width: 34rem) {
-    .slot-picker__row { grid-template-columns: 3.5rem repeat(3, minmax(0, 1fr)); }
+    .slot-picker__row { grid-template-columns: 3.5rem repeat(4, minmax(0, 1fr)); }
     .slot-picker__col span,
     .slot-cell__text { display: none; }
     .slot-cell { justify-content: center; }
 }
+
+/* Side dishes per meal, under the calendar: one line per ticked lunch or
+   dinner once the toggle is on. */
+.side-picker { margin: var(--sp-3) 0 var(--sp-4); } /* clear of the sticky footer */
+.side-picker__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: var(--sp-1) var(--sp-3);
+    margin-top: var(--sp-2);
+}
+.side-picker__list[hidden] { display: none; }
+.side-picker__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius);
+    background: var(--bg);
+    font-size: var(--text-sm);
+}
+.side-picker__row.is-picked { background: var(--slot-bg); color: var(--slot-text); }
+.side-picker__n { min-width: 1.5em; text-align: center; font-weight: var(--weight-semi); }
+
+/* Step 2, "Which sides?": a block per meal that has sides. */
+.side-asks { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-4); }
+.side-asks[hidden] { display: none; }
+.side-asks__block {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--radius);
+    background: var(--bg);
+}
+.side-asks__block .field-hint, .side-asks__block .ask-search { margin: 0; }
+.side-asks__row { display: flex; align-items: center; gap: var(--sp-2); }
+.side-asks__title { flex: 1 1 40%; min-width: 0; overflow-wrap: anywhere; font-weight: var(--weight-semi); }
+.side-asks__note { flex: 1 1 60%; min-width: 0; font-size: var(--text-sm); }
 
 /* ── Generate dialog, step 2: ask rows ────────────────────────────────────
    One row per picked recipe or named meal: slot chips, every-day and
@@ -3969,6 +4034,14 @@ ul.ask-list {
 
 .ask-slot:hover { background: var(--border); }
 .ask-slot.is-picked { background: var(--slot-bg); color: var(--slot-text); }
+
+/* Which days: the ones ticked on step 1. */
+.ask-row__days { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
+.ask-row__days-label { font-size: var(--text-sm); color: var(--text-muted); margin-right: var(--sp-1); }
+.ask-day { display: inline-flex; align-items: center; cursor: pointer; }
+.ask-day input { margin: 0 var(--sp-1) 0 0; accent-color: var(--accent); }
+.ask-day.is-picked { background: var(--accent-bg); color: var(--accent-text); }
+.ask-row__where { margin: 0; }
 
 .ask-row__note { font-size: var(--text-sm); }
 

@@ -51,6 +51,9 @@ func SwapMeal(ctx context.Context, store db.Store, p SwapParams) (*SwapResult, e
 	if old == nil {
 		return nil, fmt.Errorf("meal %d not found", p.MealID)
 	}
+	if old.SideOfMealID != nil {
+		return swapSide(ctx, store, old, p)
+	}
 	orphans, err := store.ListLeftoversSourcedFromMeal(ctx, p.MealID)
 	if err != nil {
 		return nil, fmt.Errorf("list leftovers: %w", err)
